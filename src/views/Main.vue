@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import PlayIcon from '../components/Icons/PlayIcon.vue';
 import PauseIcon from '../components/Icons/PauseIcon.vue';
@@ -9,7 +9,7 @@ import CloseIcon from '../components/Icons/CloseIcon.vue';
 import CatalogIcon from '../components/Icons/CatalogIcon.vue';
 import MoodIcon from '../components/Icons/MoodIcon.vue';
 import { usePlayer, type TrackMetadata } from '../composables/usePlayer';
-import { moods, useMixSettings, type Familiarity } from '../composables/useMix';
+import { moodIds, useMixSettings, type Familiarity } from '../composables/useMix';
 import {
     getRecommendations,
     getTasteProfile,
@@ -24,7 +24,6 @@ import { timesCountText } from '../utils/format';
 import defaultTrackCover from '../assets/trackCover.webp';
 import { useI18n } from '../composables/useI18n';
 import { activeRecapYear, openYearRecap, recapBadgeOverride } from '../composables/useYearRecap';
-import { useSpectrum, SPECTRUM_BARS } from '../composables/useSpectrum';
 import ScannerBg from '../components/ScannerBg.vue';
 
 const router = useRouter();
@@ -47,30 +46,11 @@ const {
     getTrackByPath,
 } = usePlayer();
 
-const familiarityOptions: { id: Familiarity; label: string }[] = [
-    { id: 'fresh', label: 'Незнакомое' },
-    { id: 'balanced', label: 'Сбалансированно' },
-    { id: 'favorite', label: 'Любимое' },
-];
+const familiarityOptions: Familiarity[] = ['fresh', 'balanced', 'favorite'];
 
 const { selectedMood, familiarity, losslessOnly } = useMixSettings();
 const settingsOpen = ref(false);
 const isBuildingMix = ref(false);
-
-const currentMood = computed(() => moods.find(m => m.id === selectedMood.value) ?? moods[0]);
-
-const scanner = ref<InstanceType<typeof ScannerBg> | null>(null);
-const spectrum = useSpectrum();
-
-function driveFlow(levels: Float32Array) {
-    let bass = 0;
-    for (let i = 0; i < 5; i++) bass += levels[i];
-    bass /= 5;
-    let all = 0;
-    for (let i = 0; i < SPECTRUM_BARS; i++) all += levels[i];
-    all /= SPECTRUM_BARS;
-    scanner.value?.setEnergy(Math.min(1, bass * 0.7 + all * 0.3));
-}
 
 const isMixActive = computed(() => activePlaylistSource.value === 'mix');
 const isMixPlaying = computed(() => isMixActive.value && isPlaying.value);
@@ -147,11 +127,13 @@ function onShuffleMix() {
 }
 
 function selectMood(id: string) {
+    if (selectedMood.value === id || isBuildingMix.value) return;
     selectedMood.value = id;
     if (isMixActive.value) void startMix(id);
 }
 
 function selectFamiliarity(id: Familiarity) {
+    if (familiarity.value === id || isBuildingMix.value) return;
     familiarity.value = id;
     if (isMixActive.value) void startMix(selectedMood.value, true);
 }
@@ -160,8 +142,6 @@ function toggleLossless() {
     losslessOnly.value = !losslessOnly.value;
     if (isMixActive.value) void startMix(selectedMood.value, true);
 }
-
-const familiarityLabel = computed(() => familiarityOptions.find(o => o.id === familiarity.value)?.label ?? '');
 
 const statsOpen = ref(false);
 const statsLoading = ref(false);
@@ -282,39 +262,20 @@ const character = computed(() => {
 const seasonYear = activeRecapYear;
 const showRecapBadge = computed(() => seasonYear.value !== null && (hasLibrary.value || recapBadgeOverride.value === 'on'));
 
-const recapBadgeEl = ref<HTMLElement | null>(null);
-const recapBadgeWidth = ref(0);
-let recapBadgeRO: ResizeObserver | null = null;
+const settingsClose = ref<HTMLButtonElement | null>(null);
+const statsClose = ref<HTMLButtonElement | null>(null);
+let opener: HTMLElement | null = null;
 
-watch(recapBadgeEl, (el) => {
-    recapBadgeRO?.disconnect();
-    recapBadgeRO = null;
-    if (!el) {
-        recapBadgeWidth.value = 0;
-        return;
+watch([settingsOpen, statsOpen], async ([settings, stats]) => {
+    if (settings || stats) {
+        opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        await nextTick();
+        (settings ? settingsClose : statsClose).value?.focus({ preventScroll: true });
+    } else {
+        await nextTick();
+        opener?.focus({ preventScroll: true });
+        opener = null;
     }
-    recapBadgeWidth.value = el.offsetWidth;
-    recapBadgeRO = new ResizeObserver(() => {
-        recapBadgeWidth.value = el.offsetWidth;
-    });
-    recapBadgeRO.observe(el);
-});
-
-const flowBgStyle = computed(() => {
-    const d = showRecapBadge.value && recapBadgeWidth.value > 0
-        ? Math.round(recapBadgeWidth.value) + 14
-        : 0;
-    const cw = 84 + d;
-    const path = d > 0
-        ? `M0 0H11.16A18 18 0 0 1 29.1 19.41A33 33 0 0 0 62 55H${62 + d}A33 33 0 0 0 ${(64.59 + d).toFixed(2)} 54.9A18 18 0 0 1 ${cw} 72.84V84H0Z`
-        : 'M0 0H11.16A18 18 0 0 1 29.1 19.41A33 33 0 0 0 64.59 54.9A18 18 0 0 1 84 72.84V84H0Z';
-    const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='${cw}' height='84'><path d='${path}'/></svg>`;
-    const mask = [
-        `url("data:image/svg+xml,${encodeURIComponent(svg)}") right top / ${cw}px 84px no-repeat`,
-        `linear-gradient(#000 0 0) left top / calc(100% - ${cw - 1}px) 100% no-repeat`,
-        'linear-gradient(#000 0 0) left bottom / 100% calc(100% - 83px) no-repeat',
-    ].join(', ');
-    return { '--flow-mask': mask };
 });
 
 function onKeydown(e: KeyboardEvent) {
@@ -323,113 +284,103 @@ function onKeydown(e: KeyboardEvent) {
     else if (settingsOpen.value) settingsOpen.value = false;
 }
 
-onMounted(() => {
-    window.addEventListener('keydown', onKeydown);
-    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) spectrum.start(driveFlow);
-});
-
-onUnmounted(() => {
-    window.removeEventListener('keydown', onKeydown);
-    recapBadgeRO?.disconnect();
-    recapBadgeRO = null;
-    spectrum.stop();
-});
+onMounted(() => window.addEventListener('keydown', onKeydown));
+onUnmounted(() => window.removeEventListener('keydown', onKeydown));
 </script>
 
 <template>
     <div class="mainRoot">
-        <div class="pageRoot">
-            <button class="statsBtn" @click="openStats" v-tooltip:bottom="'Ваш музыкальный профиль'">
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M3 3v16a2 2 0 0 0 2 2h16"/>
-                    <path d="M18 17V9"/>
-                    <path d="M13 17V5"/>
-                    <path d="M8 17v-3"/>
-                </svg>
-            </button>
-            <button v-if="showRecapBadge && seasonYear !== null" ref="recapBadgeEl" class="recapBadge" @click="openYearRecap(seasonYear)">
-                {{ t('recap.open', { year: seasonYear }) }}
-            </button>
+        <div class="mixPage" :inert="settingsOpen || statsOpen">
+            <div class="mixBackdrop" v-if="hasLibrary" aria-hidden="true">
+                <ScannerBg :mood="selectedMood" />
+            </div>
+            <div class="mixToolbar">
+                <button v-if="showRecapBadge && seasonYear !== null" class="recapBadge" @click="openYearRecap(seasonYear)">
+                    {{ t('recap.open', { year: seasonYear }) }}
+                </button>
+                <button class="statsBtn" @click="openStats" :aria-label="t('mix.profile')" v-tooltip:bottom="t('mix.profile')">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                        <path d="M4 19V12M12 19V4M20 19V8"/>
+                    </svg>
+                </button>
+            </div>
 
             <template v-if="hasLibrary">
-                <div class="stageArea">
-                    <div class="flowBg" :style="flowBgStyle" aria-hidden="true">
-                        <ScannerBg ref="scanner" />
+                <div class="mixStage">
+                    <div class="mixType">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                            <circle cx="12" cy="12" r="2" fill="currentColor"/>
+                            <path d="M7.8 7.8a6 6 0 0 0 0 8.4m8.4 0a6 6 0 0 0 0-8.4M5 5a10 10 0 0 0 0 14m14 0a10 10 0 0 0 0-14"/>
+                        </svg>
+                        {{ t('mix.wave') }}
                     </div>
-                    <div class="mixStage">
-                        <div class="mixHeader">
-                            <div class="mixType">Персональная волна</div>
-                            <h1 class="mixName">Мой микс</h1>
-                            <Transition name="desc-fade" mode="out-in">
-                                <p class="mixDesc" :key="currentMood.id">{{ currentMood.desc }}</p>
-                            </Transition>
-                        </div>
+                    <h1 class="mixName">{{ t('mix.title') }}</h1>
+                    <div class="mixDescription">
+                        <Transition name="desc-fade">
+                            <p :key="selectedMood">{{ t(`mix.moods.${selectedMood}.desc`) }}</p>
+                        </Transition>
+                    </div>
+                    <div class="mixControls">
+                        <button class="roundBtn" :disabled="isBuildingMix" @click="onShuffleMix"
+                            :aria-label="t('mix.shuffle')" v-tooltip:bottom="t('mix.shuffle')">
+                            <ShuffleIcon width="20" height="20" />
+                        </button>
+                        <button class="mixPlay" :disabled="isBuildingMix" :aria-busy="isBuildingMix" @click="onPlayMix">
+                            <PauseIcon v-if="isMixPlaying" width="19" height="19" />
+                            <PlayIcon v-else width="19" height="19" />
+                            <span>{{ t(isBuildingMix ? 'mix.building' : isMixPlaying ? 'mix.pause' : isMixActive ? 'mix.resume' : 'mix.play') }}</span>
+                        </button>
+                        <button class="roundBtn" @click="settingsOpen = true" :aria-expanded="settingsOpen"
+                            :aria-label="t('mix.settings')" v-tooltip:bottom="t('mix.settings')">
+                            <TuneIcon width="20" height="20" />
+                        </button>
+                    </div>
 
-                        <div class="mixControls">
-                            <button
-                                class="playListBtn"
-                                :class="{ building: isBuildingMix }"
-                                :disabled="!hasLibrary"
-                                @click="onPlayMix"
-                            >
-                                <PauseIcon v-if="isMixPlaying" width="16" height="16" />
-                                <PlayIcon v-else width="15" height="15" style="margin-left:1px;" />
-                                <span>{{ isMixPlaying ? 'Пауза' : 'Слушать' }}</span>
-                            </button>
-                            <button
-                                class="roundBtn"
-                                :disabled="!hasLibrary"
-                                @click="onShuffleMix"
-                                v-tooltip:bottom="'Перемешать микс'"
-                            >
-                                <ShuffleIcon width="18" height="18" />
-                            </button>
-                            <button
-                                class="roundBtn"
-                                :class="{ active: settingsOpen }"
-                                @click="settingsOpen = true"
-                                v-tooltip:bottom="'Настройки микса'"
-                            >
-                                <TuneIcon width="18" height="18" />
-                            </button>
-                        </div>
+                    <button class="mixMeta" @click="settingsOpen = true" v-tooltip:bottom="t('mix.settings')">
+                        {{ t(`mix.${familiarity}`) }}
+                        <span v-if="losslessOnly">Lossless</span>
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="m6 4 4 4-4 4"/>
+                        </svg>
+                    </button>
 
-                        <div class="mixMeta">
-                            <button class="badge" @click="settingsOpen = true" v-tooltip:bottom="'Настройки микса'">{{ familiarityLabel }}</button>
-                            <button v-if="losslessOnly" class="badge" @click="settingsOpen = true" v-tooltip:bottom="'Настройки микса'">Lossless</button>
-                        </div>
-
-                        <div class="mixNowSlot">
-                            <Transition name="desc-fade">
-                                <div v-if="isMixActive && currentTrack" class="mixNow">
-                                    <img class="mixNowCover" :src="currentTrack.cover_art || defaultTrackCover" alt="" draggable="false" />
-                                    <div class="mixNowText">
-                                        <div class="mixNowLabel">{{ t('mix.nowPlaying') }}</div>
-                                        <div class="mixNowTitle">{{ currentTrack.title || currentTrack.file_path.split(/[\\/]/).pop() }}<span v-if="currentTrack.artist" class="mixNowArtist"> - {{ currentTrack.artist }}</span></div>
-                                    </div>
+                    <div class="mixNowSlot">
+                        <Transition name="desc-fade">
+                            <div v-if="isMixActive && currentTrack" class="mixNow">
+                                <img class="mixNowCover" :src="currentTrack.cover_art || defaultTrackCover" alt="" draggable="false" />
+                                <div class="mixNowText">
+                                    <div class="mixNowLabel">{{ t('mix.nowPlaying') }}</div>
+                                    <div v-truncate class="mixNowTitle">{{ currentTrack.title || currentTrack.file_path.split(/[\\/]/).pop() }}<span v-if="currentTrack.artist" class="mixNowArtist"> - {{ currentTrack.artist }}</span></div>
                                 </div>
-                            </Transition>
-                        </div>
+                            </div>
+                        </Transition>
                     </div>
                 </div>
 
-                <div class="moodGrid">
-                    <button
-                        v-for="mood in moods"
-                        :key="mood.id"
-                        class="moodTile"
-                        :class="{ active: selectedMood === mood.id }"
-                        @click="selectMood(mood.id)"
-                    >
-                        <span class="moodTileIcon"><MoodIcon :name="mood.id" width="18" height="18" /></span>
-                        <span class="moodTileName">{{ mood.label }}</span>
-                        <span class="moodTileDesc">{{ mood.short_desc }}</span>
-                    </button>
+                <div class="moodSection">
+                    <div class="moodGrid" role="group" :aria-label="t('mix.mood')">
+                        <button
+                            v-for="id in moodIds"
+                            :key="id"
+                            class="moodTile"
+                            :aria-label="t(`mix.moods.${id}.name`)"
+                            :aria-pressed="selectedMood === id"
+                            :disabled="isBuildingMix"
+                            @click="selectMood(id)"
+                        >
+                            <span class="moodTileIcon"><MoodIcon :name="id" width="21" height="21" /></span>
+                            <span class="moodTileName">{{ t(`mix.moods.${id}.name`) }}</span>
+                            <span class="moodTileDesc">{{ t(`mix.moods.${id}.short`) }}</span>
+                            <svg v-if="selectedMood === id" class="moodCheck" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="m4 10 4 4 8-9"/>
+                            </svg>
+                        </button>
+                    </div>
                 </div>
             </template>
 
             <div v-else class="emptyState">
-                <div class="emptyIcon"><CatalogIcon width="16" height="16" /></div>
+                <div class="emptyIcon"><CatalogIcon width="32" height="32" /></div>
                 <div class="emptyText">Ваша библиотека пуста</div>
                 <div class="emptyDesc">Добавьте папки с музыкой в каталоге, чтобы собрать персональный микс.</div>
                 <button class="emptyBtn" @click="router.push('/catalog')">Открыть каталог</button>
@@ -438,30 +389,30 @@ onUnmounted(() => {
 
         <Transition name="panel">
             <div v-if="settingsOpen" class="panelCatcher" @click="settingsOpen = false">
-                <div class="settingsPanel" @click.stop>
+                <div class="settingsPanel" role="dialog" :aria-label="t('mix.settings')" @click.stop>
                     <div class="panelHead">
-                        <div class="panelTitle">Настройки микса</div>
-                        <button class="panelClose" @click="settingsOpen = false" v-tooltip:left="'Закрыть'">
+                        <div class="panelTitle">{{ t('mix.settings') }}</div>
+                        <button ref="settingsClose" class="panelClose" @click="settingsOpen = false" :aria-label="t('mix.close')" v-tooltip:left="t('mix.close')">
                             <CloseIcon width="18" height="18" />
                         </button>
                     </div>
                     <div class="panelBody">
                         <div class="settingGroup">
-                            <div class="settingLabel">Настроение</div>
+                            <div class="settingLabel">{{ t('mix.mood') }}</div>
                             <div class="moodList">
                                 <button
-                                    v-for="mood in moods"
-                                    :key="mood.id"
-                                    class="moodRow"
-                                    :class="{ active: selectedMood === mood.id }"
-                                    @click="selectMood(mood.id)"
+                                    v-for="id in moodIds"
+                                    :key="id"
+                                    class="moodRow" :aria-pressed="selectedMood === id" :disabled="isBuildingMix"
+                                    :class="{ active: selectedMood === id }"
+                                    @click="selectMood(id)"
                                 >
                                     <div class="moodIco">
-                                        <MoodIcon :name="mood.id" width="18" height="18" />
+                                        <MoodIcon :name="id" width="18" height="18" />
                                     </div>
                                     <div class="moodText">
-                                        <span class="moodName">{{ mood.label }}</span>
-                                        <span v-truncate class="moodDesc">{{ mood.short_desc }}</span>
+                                        <span class="moodName">{{ t(`mix.moods.${id}.name`) }}</span>
+                                        <span v-truncate class="moodDesc">{{ t(`mix.moods.${id}.short`) }}</span>
                                     </div>
                                     <span class="moodRadio"><span class="moodRadioDot"></span></span>
                                 </button>
@@ -469,22 +420,22 @@ onUnmounted(() => {
                         </div>
 
                         <div class="settingGroup">
-                            <div class="settingLabel">Состав волны</div>
+                            <div class="settingLabel">{{ t('mix.composition') }}</div>
                             <div class="segmented">
                                 <button
                                     v-for="opt in familiarityOptions"
-                                    :key="opt.id"
-                                    class="segment"
-                                    :class="{ active: familiarity === opt.id }"
-                                    @click="selectFamiliarity(opt.id)"
+                                    :key="opt"
+                                    class="segment" :aria-pressed="familiarity === opt" :disabled="isBuildingMix"
+                                    :class="{ active: familiarity === opt }"
+                                    @click="selectFamiliarity(opt)"
                                 >
-                                    {{ opt.label }}
+                                    {{ t(`mix.${opt}`) }}
                                 </button>
                             </div>
                         </div>
 
                         <div class="settingGroup">
-                            <button class="toggleRow" @click="toggleLossless">
+                            <button class="toggleRow" role="switch" :aria-checked="losslessOnly" :disabled="isBuildingMix" @click="toggleLossless">
                                 <div class="toggleText">
                                     <div class="toggleName">Только Lossless</div>
                                     <div class="toggleHint">Только треки без потерь качества</div>
@@ -500,8 +451,8 @@ onUnmounted(() => {
         <Teleport to="body">
             <Transition name="stats">
                 <div v-if="statsOpen" class="statsBackdrop" @click="statsOpen = false">
-                    <div class="statsModal" @click.stop>
-                        <button class="statsClose" @click="statsOpen = false" v-tooltip:left="'Закрыть'">
+                    <div class="statsModal" role="dialog" :aria-label="t('mix.profile')" @click.stop>
+                        <button ref="statsClose" class="statsClose" @click="statsOpen = false" :aria-label="t('mix.close')" v-tooltip:left="t('mix.close')">
                             <CloseIcon width="18" height="18" />
                         </button>
 
@@ -588,253 +539,177 @@ onUnmounted(() => {
 <style scoped>
 .mainRoot {
     position: relative;
+    container-type: size;
     width: 100%;
     height: 100%;
     overflow: hidden;
+    --mix-accent: hsl(var(--accent-h), min(var(--accent-s), 78%), 78%);
+    --mix-raised: hsl(var(--accent-h), min(var(--accent-s), 40%), 20%);
 }
-.pageRoot {
+.mixPage {
     position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: flex-start;
     width: 100%;
     height: 100%;
-    padding: 24px 28px;
+    padding: 24px 26px 26px;
     box-sizing: border-box;
-    background-color: var(--light-bg);
+    background: var(--light-bg);
     overflow: hidden;
+    user-select: none;
 }
+.mainRoot button {
+    font-family: inherit;
+    border: none;
+    cursor: pointer;
+}
+.mainRoot button:disabled { cursor: progress; }
+.mainRoot button:focus-visible { text-decoration: underline; }
+.roundBtn:focus-visible, .panelClose:focus-visible, .statsBtn:focus-visible, .statsClose:focus-visible {
+    background: white;
+    color: var(--dark-bg);
+}
+.statsBtn:focus-visible svg { color: inherit; }
+.mixBackdrop {
+    position: absolute;
+    inset: 0 0 72px;
+    pointer-events: none;
+}
+.mixToolbar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-shrink: 0;
+    width: 100%;
+    gap: 10px;
+}
+.mixType, .statsBtn, .recapBadge, .roundBtn, .mixPlay, .mixMeta, .emptyBtn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+}
+.mixType {
+    font-weight: 700;
+    font-size: 12px;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: var(--mix-accent);
+}
+.statsBtn, .recapBadge, .roundBtn, .mixPlay, .mixMeta, .emptyBtn {
+    border-radius: 999px;
+    background: var(--mix-raised);
+    color: rgba(255,255,255,.86);
+    height: 40px;
+    padding: 0 16px;
+    font-size: 13px;
+    font-weight: 600;
+    transition: background-color var(--duration-hover), color var(--duration-hover);
+}
+.statsBtn { width: 40px; padding: 0; }
+.recapBadge {
+    color: var(--mix-accent);
+}
+.statsBtn:hover, .roundBtn:hover, .mixMeta:hover {
+    background: rgba(255,255,255,.12);
+    color: #fff;
+}
+.recapBadge:hover, .emptyBtn:hover { background: #fff; color: var(--dark-bg); }
 
-.stageArea {
+.mixStage {
     position: relative;
     flex: 1;
     min-height: 0;
     width: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-
-.flowBg {
-    position: absolute;
-    inset: 8px 0 12px;
-    border-radius: 20px;
-    overflow: hidden;
-    pointer-events: none;
-    z-index: 0;
-    background-color: hsla(0, 0%, 100%, 0.022);
-}
-:global(body:not(.lfmusic-phone) .flowBg) {
-    -webkit-mask: var(--flow-mask);
-    mask: var(--flow-mask);
-}
-
-.statsBtn {
-    position: absolute;
-    top: 34px;
-    right: 30px;
-    z-index: 3;
-    user-select: none;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 40px;
-    height: 40px;
-    padding: 0;
-    border: none;
-    border-radius: 50%;
-    background-color: hsla(0, 0%, 100%, 0.06);
-    color: hsla(0, 0%, 100%, 0.75);
-    transition: var(--duration-hover) var(--ease-smooth);
-}
-.statsBtn:hover {
-    background-color: hsla(0, 0%, 100%, 0.11);
-    color: hsla(0, 0%, 100%, 1);
-}
-
-.recapBadge {
-    position: absolute;
-    top: 34px;
-    right: 84px;
-    z-index: 3;
-    user-select: none;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    height: 40px;
-    padding: 0 18px;
-    border: none;
-    border-radius: 999px;
-    font-size: 13px;
-    font-weight: 700;
-    color: #fff;
-    background-color: hsla(var(--accent-h), var(--accent-s), 55%, 0.92);
-    transition: background-color var(--duration-hover) var(--ease-smooth);
-}
-.recapBadge:hover {
-    background-color: hsla(var(--accent-h), var(--accent-s), 60%, 1);
-}
-
-.mixStage {
-    position: relative;
-    z-index: 1;
+    max-width: 860px;
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     text-align: center;
-    width: 100%;
-    max-width: 760px;
 }
-
-.mixHeader {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-}
-.mixType {
-    user-select: none;
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 1.4px;
-    text-transform: uppercase;
-    color: hsla(var(--accent-h), var(--accent-s), 72%, 0.85);
+.mixName, .emptyText {
+    font-family: "Montserrat", "Inter", sans-serif;
+    font-weight: 800;
+    color: #fff;
+    letter-spacing: -.04em;
 }
 .mixName {
-    user-select: none;
-    cursor: default;
-    font-family: "Montserrat", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    font-size: 46px;
-    font-weight: 900;
-    color: hsla(0, 0%, 100%, 0.96);
-    line-height: 1.04;
-    letter-spacing: -1.2px;
-    margin: 10px 0 0;
+    font-size: 72px;
+    font-size: clamp(54px, min(7cqw, 11cqh), 88px);
+    line-height: 1.06;
+    margin: 14px 0 0;
 }
-.mixDesc {
-    user-select: none;
-    margin: 14px auto 0;
-    font-size: 15px;
-    line-height: 1.55;
-    color: hsla(0, 0%, 100%, 0.55);
-    max-width: 520px;
-    min-height: 23px;
+.mixDescription {
+    display: grid;
+    place-items: center;
+    margin-top: 10px;
+    min-height: 1.5em;
+    color: rgba(255,255,255,.75);
+    font-size: 16px;
+    line-height: 1.5;
 }
-.desc-fade-enter-active,
-.desc-fade-leave-active { transition: opacity var(--duration-hover) var(--ease-smooth), transform var(--duration-hover) var(--ease-smooth); }
+.mixDescription p {
+    grid-area: 1 / 1;
+    text-wrap: balance;
+    margin: 0;
+}
+.desc-fade-enter-active, .desc-fade-leave-active {
+    transition: opacity .16s var(--ease-smooth), transform .16s var(--ease-smooth);
+}
 .desc-fade-enter-from { opacity: 0; transform: translateY(4px); }
 .desc-fade-leave-to { opacity: 0; transform: translateY(-4px); }
 
-.mixMeta {
-    display: flex;
-    flex-direction: row;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 8px;
-    margin-top: 16px;
-    max-width: 100%;
-}
-.badge {
-    user-select: none;
-    cursor: pointer;
-    border: none;
-    font-family: inherit;
-    padding: 5px 12px;
-    border-radius: 999px;
-    background-color: hsla(0, 0%, 100%, 0.06);
-    color: hsla(0, 0%, 100%, 0.7);
-    font-size: 12px;
-    font-weight: 600;
-    transition: var(--duration-hover) var(--ease-smooth);
-    max-width: 100%;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-.badge:hover {
-    background-color: hsla(0, 0%, 100%, 0.1);
-    color: hsla(0, 0%, 100%, 0.9);
-}
-
 .mixControls {
     display: flex;
-    flex-direction: row;
     align-items: center;
-    gap: 10px;
-    margin-top: 28px;
+    gap: 14px;
+    margin-top: 32px;
 }
-.playListBtn {
-    user-select: none;
-    cursor: pointer;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    min-width: 168px;
-    height: 48px;
-    padding: 0 26px;
-    border: none;
-    border-radius: 9999px;
-    background-color: hsla(0, 0%, 100%, 1);
-    color: hsla(var(--accent-h), var(--accent-s), 18%, 1);
-    font-size: 14px;
+.mixPlay {
+    width: 196px;
+    height: 58px;
+    background: #fff;
+    color: var(--dark-bg);
+    font-size: 16px;
     font-weight: 700;
-    transition: var(--duration-hover) var(--ease-smooth);
 }
-.playListBtn:hover:not(:disabled) { background-color: hsla(0, 0%, 100%, 0.84); }
-.playListBtn:disabled {
-    cursor: not-allowed;
-    background-color: hsla(0, 0%, 100%, 0.3);
-}
-.playListBtn.building { cursor: progress; }
-
+.mixPlay:hover, .mixPlay:focus-visible { background: var(--mix-accent); }
+.mixPlay:disabled { opacity: .8; }
 .roundBtn {
-    user-select: none;
-    cursor: pointer;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
     width: 50px;
     height: 50px;
     padding: 0;
-    border: none;
-    border-radius: 50%;
-    background-color: hsla(0, 0%, 100%, 0.06);
-    color: hsla(0, 0%, 100%, 0.78);
-    box-sizing: border-box;
-    transition: var(--duration-hover) var(--ease-smooth);
 }
-.roundBtn:hover:not(:disabled) {
-    background-color: hsla(0, 0%, 100%, 0.12);
-    color: hsla(0, 0%, 100%, 1);
+.mixMeta {
+    gap: 6px;
+    margin-top: 18px;
+    height: 30px;
+    padding: 0 12px;
+    background: var(--mix-raised);
+    color: rgba(255,255,255,.75);
 }
-.roundBtn:disabled { cursor: not-allowed; opacity: 0.4; }
-.roundBtn.active {
-    background-color: hsla(var(--accent-h), var(--accent-s), 55%, 0.9);
-    color: #fff;
+.mixMeta span {
+    color: var(--mix-accent);
+    margin-left: 5px;
 }
-
 .mixNowSlot {
     display: flex;
     justify-content: center;
     max-width: 100%;
     height: 52px;
-    margin-top: 26px;
+    margin-top: 20px;
 }
 .mixNow {
     display: flex;
-    flex-direction: row;
     align-items: center;
     gap: 12px;
-    max-width: 100%;
+    min-width: 0;
     padding: 6px 18px 6px 6px;
     border-radius: 999px;
-    background-color: hsl(var(--accent-h), min(var(--accent-s), 45%), 19%);
-    box-sizing: border-box;
+    background: var(--mix-raised);
     text-align: left;
 }
 .mixNowCover {
@@ -843,171 +718,138 @@ onUnmounted(() => {
     flex-shrink: 0;
     border-radius: 50%;
     object-fit: cover;
-    user-select: none;
-    background-color: hsla(0, 0%, 100%, 0.06);
 }
-.mixNowText {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-}
+.mixNowText { min-width: 0; }
 .mixNowLabel {
-    user-select: none;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 700;
     letter-spacing: .08em;
     text-transform: uppercase;
-    color: hsla(var(--accent-h), var(--accent-s), 72%, 0.85);
+    color: var(--mix-accent);
+    margin-bottom: 3px;
 }
 .mixNowTitle {
     max-width: 420px;
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 600;
-    color: hsla(0, 0%, 100%, 0.92);
+    color: #fff;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 .mixNowArtist {
     font-weight: 500;
-    color: hsla(0, 0%, 100%, 0.5);
+    color: rgba(255,255,255,.64);
 }
 
-.moodGrid {
+.moodSection {
     position: relative;
-    z-index: 2;
+    width: 100%;
     flex-shrink: 0;
+}
+.moodGrid {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 10px;
-    width: 100%;
+    gap: 12px;
 }
 .moodTile {
-    user-select: none;
-    cursor: pointer;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 3px;
-    padding: 12px 14px 11px;
-    border: none;
-    border-radius: 20px;
-    background-color: hsl(var(--accent-h), min(var(--accent-s), 45%), 18.5%);
-    color: hsla(0, 0%, 100%, 0.9);
-    font-family: inherit;
-    text-align: left;
-    transition: background-color var(--duration-hover) var(--ease-smooth), color var(--duration-hover) var(--ease-smooth);
-}
-.moodTile:hover {
-    background-color: hsl(var(--accent-h), min(var(--accent-s), 45%), 22%);
-}
-.moodTileIcon {
-    display: flex;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
-    justify-content: center;
-    width: 30px;
-    height: 30px;
-    margin-bottom: 6px;
-    border-radius: 50%;
-    background-color: hsla(0, 0%, 100%, 0.06);
-    color: hsla(var(--accent-h), var(--accent-s), 72%, 1);
-    transition: background-color var(--duration-hover) var(--ease-smooth), color var(--duration-hover) var(--ease-smooth);
+    gap: 4px 13px;
+    padding: 18px 16px;
+    border-radius: 20px;
+    background: var(--mix-raised);
+    color: rgba(255,255,255,.95);
+    text-align: left;
+    transition: background-color var(--duration-hover), color var(--duration-hover);
 }
-.moodTileName {
-    max-width: 100%;
-    font-size: 14px;
-    font-weight: 700;
+.moodTile:hover { background: hsl(var(--accent-h), min(var(--accent-s), 40%), 25%); }
+.moodTileIcon {
+    grid-row: span 2;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: rgba(255,255,255,.07);
+    color: var(--mix-accent);
+}
+.moodTileName, .moodTileDesc {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
+.moodTileName {
+    align-self: end;
+    font-size: 15px;
+    font-weight: 700;
+}
 .moodTileDesc {
-    max-width: 100%;
+    align-self: start;
     font-size: 12px;
     font-weight: 500;
-    line-height: 1.35;
-    color: hsla(0, 0%, 100%, 0.45);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-    min-height: calc(2 * 1.35em);
-    transition: color var(--duration-hover) var(--ease-smooth);
+    opacity: .66;
 }
-.moodTile.active {
-    background-color: hsl(var(--accent-h), var(--accent-s), 52%);
-    color: #fff;
+.moodTile[aria-pressed="true"] {
+    background: var(--mix-accent);
+    color: var(--dark-bg);
 }
-.moodTile.active .moodTileIcon {
-    background-color: hsla(0, 0%, 100%, 0.2);
-    color: #fff;
+.moodTile[aria-pressed="true"] .moodTileIcon {
+    background: var(--dark-bg);
+    color: var(--mix-accent);
 }
-.moodTile.active .moodTileDesc {
-    color: hsla(0, 0%, 100%, 0.78);
-}
-
+.moodTile[aria-pressed="true"] .moodTileDesc { opacity: .82; }
+.moodCheck { display: none; }
 .emptyState {
     flex: 1;
     display: flex;
-    gap: 10px;
+    gap: 12px;
     flex-direction: column;
     align-items: center;
     justify-content: center;
+    text-align: center;
+    padding-bottom: 40px;
 }
 .emptyIcon {
-    padding: 6px;
-    border-radius: 5px;
-    background-color: hsla(0, 0%, 100%, 0.09);
-    color: #ffffff;
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    display: grid;
+    place-items: center;
+    width: 68px;
+    height: 68px;
+    margin-bottom: 8px;
+    border-radius: 50%;
+    background: var(--mix-raised);
+    color: var(--mix-accent);
 }
-.emptyText {
-    user-select: none;
-    font-size: 13px;
-    font-weight: 500;
-    color: hsla(0, 0%, 100%, 0.7);
-}
+.emptyText { font-size: 23px; }
 .emptyDesc {
-    user-select: none;
-    text-align: center;
-    max-width: 270px;
-    font-size: 13px;
-    font-weight: 400;
-    color: hsla(0, 0%, 100%, 0.3);
+    max-width: 310px;
+    font-size: 14px;
+    line-height: 1.5;
+    color: rgba(255,255,255,.65);
 }
 .emptyBtn {
-    user-select: none;
-    cursor: pointer;
-    margin-top: 8px;
-    padding: 8px 18px;
-    border: none;
-    border-radius: 999px;
-    background-color: hsla(0, 0%, 100%, 0.07);
-    color: hsla(0, 0%, 100%, 0.85);
-    font-size: 13px;
-    font-weight: 500;
-    transition: var(--duration-hover) var(--ease-smooth);
-}
-.emptyBtn:hover {
-    background-color: hsla(0, 0%, 100%, 0.12);
-    color: hsla(0, 0%, 100%, 1);
+    margin-top: 12px;
+    height: 46px;
+    padding: 0 24px;
+    background: var(--mix-accent);
+    color: var(--dark-bg);
+    font-size: 14px;
+    font-weight: 700;
 }
 
 .panelCatcher {
     position: absolute;
     inset: 0;
     z-index: 50;
+    background: rgba(0,0,0,.32);
 }
 .settingsPanel {
     position: absolute;
     top: 12px;
     right: 12px;
     bottom: 12px;
-    width: 40%;
+    width: clamp(360px, 38%, 460px);
     max-width: calc(100% - 24px);
     min-width: 320px;
     display: flex;
@@ -1066,11 +908,11 @@ onUnmounted(() => {
 }
 .settingLabel {
     user-select: none;
-    font-size: 12px;
-    font-weight: 800;
-    letter-spacing: 1px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .12em;
     text-transform: uppercase;
-    color: hsla(0, 0%, 100%, 0.4);
+    color: hsla(0, 0%, 100%, 0.54);
 }
 
 .moodList {
@@ -1094,13 +936,6 @@ onUnmounted(() => {
     text-align: left;
     transition: background var(--duration-hover) var(--ease-smooth);
 }
-.moodRow:focus,
-.moodRow:active,
-.moodRow:focus-visible {
-    outline: none;
-    box-shadow: none;
-    border: none;
-}
 .moodRow:hover {
     background: rgba(255, 255, 255, 0.06);
 }
@@ -1123,8 +958,8 @@ onUnmounted(() => {
     background: rgba(255, 255, 255, 0.08);
 }
 .moodRow.active .moodIco {
-    background: hsla(var(--accent-h), var(--accent-s), 55%, 0.9);
-    color: #fff;
+    background: var(--mix-accent);
+    color: var(--dark-bg);
 }
 .moodText {
     display: flex;
@@ -1141,7 +976,7 @@ onUnmounted(() => {
 .moodDesc {
     font-size: 11.5px;
     font-weight: 500;
-    color: rgba(255, 255, 255, 0.45);
+    color: rgba(255, 255, 255, 0.62);
     line-height: 1.35;
     white-space: nowrap;
     overflow: hidden;
@@ -1164,13 +999,13 @@ onUnmounted(() => {
     transition: border-color var(--duration-hover) var(--ease-smooth);
 }
 .moodRow.active .moodRadio {
-    border-color: hsla(var(--accent-h), var(--accent-s), 62%, 1);
+    border-color: var(--mix-accent);
 }
 .moodRadioDot {
     width: 8px;
     height: 8px;
     border-radius: 50%;
-    background-color: hsla(var(--accent-h), var(--accent-s), 62%, 1);
+    background-color: var(--mix-accent);
     transform: scale(0);
     transition: transform var(--duration-hover) cubic-bezier(0.32, 0.72, 0, 1);
 }
@@ -1203,8 +1038,8 @@ onUnmounted(() => {
 }
 .segment:hover { color: hsla(0, 0%, 100%, 0.82); }
 .segment.active {
-    background-color: hsla(0, 0%, 100%, 0.09);
-    color: #fff;
+    background-color: var(--mix-accent);
+    color: var(--dark-bg);
 }
 
 .toggleRow {
@@ -1225,7 +1060,7 @@ onUnmounted(() => {
 .toggleRow:hover { background: hsla(0, 0%, 100%, 0.06); }
 .toggleText { display: flex; flex-direction: column; gap: 3px; }
 .toggleName { font-size: 14px; font-weight: 600; color: hsla(0, 0%, 100%, 0.9); }
-.toggleHint { font-size: 12px; color: hsla(0, 0%, 100%, 0.4); }
+.toggleHint { font-size: 12px; color: hsla(0, 0%, 100%, 0.62); }
 .switch {
     flex-shrink: 0;
     position: relative;
@@ -1235,7 +1070,7 @@ onUnmounted(() => {
     background: hsla(0, 0%, 100%, 0.14);
     transition: background var(--duration-hover) var(--ease-smooth);
 }
-.switch.on { background: hsla(var(--accent-h), var(--accent-s), 55%, 1); }
+.switch.on { background: var(--mix-accent); }
 .knob {
     position: absolute;
     top: 3px;
@@ -1246,7 +1081,7 @@ onUnmounted(() => {
     background: #fff;
     transition: transform .22s var(--icon-ease);
 }
-.switch.on .knob { transform: translateX(18px); }
+.switch.on .knob { background: var(--dark-bg); transform: translateX(18px); }
 
 
 
@@ -1257,95 +1092,115 @@ onUnmounted(() => {
 .panel-enter-from, .panel-leave-to { opacity: 0; }
 .panel-enter-from .settingsPanel, .panel-leave-to .settingsPanel { transform: translateX(calc(100% + 12px)); }
 
-@media (max-height: 800px) {
-    .mixName { font-size: 40px; }
+@container (max-width: 1140px) {
+    .moodGrid { gap: 8px; }
+    .moodTile { padding: 16px 12px; column-gap: 9px; }
+    .moodTileIcon { width: 38px; height: 38px; }
+    .moodTileName { font-size: 14px; }
+    .moodTileDesc { font-size: 11px; }
 }
-
-@media (max-width: 1100px) and (min-width: 769px) {
-    .mixName { font-size: 42px; }
+@container (max-width: 1010px) {
+    .moodTile { display: flex; flex-direction: column; padding: 12px 4px; gap: 8px; }
+    .moodTileName { align-self: center; }
+    .moodTileDesc { display: none; }
 }
-
 @media (max-width: 768px), (pointer: coarse) and (max-width: 900px), (hover: none) and (max-width: 900px) {
-    .pageRoot { padding: 16px 10px; }
-    /* Waves fill the whole page instead of a framed card. */
-    .stageArea { position: static; }
-    .flowBg {
-        inset: 0;
-        border-radius: 0;
-        background-color: transparent;
-        -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
-        mask-image: linear-gradient(to bottom, #000 0%, #000 72%, transparent 100%);
-    }
-    /* Mood picker: one dock of icons, the active mood opens into a labelled pill. */
+    .mixPage { padding: 14px 16px 20px; }
+    .mixToolbar { gap: 8px; }
+    .mixType { font-size: 10px; gap: 7px; letter-spacing: .1em; }
+    .statsBtn { width: 42px; height: 42px; }
+    .recapBadge { font-size: 12px; padding: 0 12px; }
+    .mixName { font-size: clamp(42px, 13cqw, 62px); margin-top: 12px; }
+    .mixDescription { min-height: 3em; font-size: 14px; max-width: 340px; margin-top: 8px; }
+    .mixPlay { width: 158px; height: 50px; font-size: 15px; }
+    .roundBtn { width: 46px; height: 46px; }
+    .mixControls { gap: 12px; margin-top: 22px; }
+    .mixMeta { margin-top: 12px; height: 34px; }
+    .mixNowSlot { margin-top: 10px; }
     .moodGrid {
         display: flex;
-        flex-wrap: nowrap;
+        flex-wrap: wrap;
         justify-content: center;
-        gap: 4px;
-        width: auto;
-        max-width: 100%;
-        margin-bottom: 8px;
-        padding: 6px;
-        border-radius: 999px;
-        background-color: hsl(var(--accent-h), min(var(--accent-s), 45%), 14%);
+        gap: 8px;
+        max-width: 420px;
+        margin: 0 auto;
     }
     .moodTile {
-        flex: 0 0 auto;
         flex-direction: row;
-        align-items: center;
-        gap: 0;
+        justify-content: center;
+        gap: 6px;
         height: 44px;
-        min-width: 44px;
-        padding: 0;
+        padding: 0 12px;
         border-radius: 999px;
-        background-color: transparent;
-        color: hsla(0, 0%, 100%, 0.7);
     }
-    .moodTile:hover { background-color: transparent; }
     .moodTileIcon {
-        width: 44px;
-        height: 44px;
-        margin-bottom: 0;
-        background-color: transparent;
+        width: 18px;
+        height: 18px;
         color: inherit;
+        background: none;
     }
-    .moodTileName {
-        max-width: 0;
-        opacity: 0;
-        font-size: 13px;
-        font-weight: 600;
-        transition: max-width .32s var(--ease-smooth), opacity .2s var(--ease-smooth), padding .32s var(--ease-smooth);
-    }
-    .moodTileDesc { display: none; }
-    .moodTile.active {
-        background-color: hsl(var(--accent-h), min(var(--accent-s), 70%), 52%);
-        color: #fff;
-    }
-    .moodTile.active .moodTileIcon {
-        background-color: transparent;
-        color: #fff;
-    }
-    .moodTile.active .moodTileName {
-        max-width: 130px;
-        opacity: 1;
-        padding-right: 16px;
-    }
-    .mixNowTitle { max-width: 240px; }
-    .statsBtn { top: 14px; right: 16px; min-height: 40px; }
-    .mixName { font-size: 34px; letter-spacing: -0.8px; }
-    .mixDesc { font-size: 14px; max-width: 100%; padding: 0 18px; box-sizing: border-box; }
-    .playListBtn { min-width: 150px; min-height: 42px; padding: 13px 22px; font-size: 13px; }
-    .roundBtn { width: 46px; height: 46px; }
+    .moodTileIcon svg { width: 100%; height: 100%; }
+    .moodTileName { font-size: 13px; font-weight: 600; }
+    .moodTile[aria-pressed="true"] .moodTileIcon { display: none; }
+    .moodCheck { display: block; order: -1; width: 18px; height: 18px; }
     .settingsPanel {
-        top: 0;
-        right: 0;
-        bottom: 0;
-        left: 0;
-        width: auto;
+        inset: 0;
+        width: 100%;
         max-width: none;
         min-width: 0;
         border-radius: 0;
     }
+    .panelBody { padding-inline: 16px; }
+    .panelHead { padding: 14px 16px 8px; }
+    .panelTitle { font-size: 19px; }
+    .panelClose { width: 42px; height: 42px; }
+    .segment { padding: 0 4px; font-size: 12px; height: 40px; }
+}
+@container (max-width: 360px) {
+    .mixPage { padding-inline: 10px; }
+    .mixType { font-size: 10px; }
+    .recapBadge { padding: 0 9px; }
+    .mixType svg { display: none; }
+    .moodTile { padding-inline: 8px; }
+    .moodTileName { font-size: 12px; }
+}
+@container (max-height: 545px) {
+    .mixPage { padding-block: 10px; }
+    .mixName { font-size: 38px; margin-top: 6px; }
+    .mixDescription { margin-top: 4px; }
+    .mixControls { margin-top: 12px; }
+    .mixMeta { height: 32px; margin-top: 8px; }
+    .mixNowSlot { margin-top: 8px; height: 44px; }
+    .emptyIcon { width: 52px; height: 52px; margin-bottom: 0; }
+    .mixNowCover { width: 34px; height: 34px; }
+}
+@container (max-height: 460px) {
+    .mixType { display: none; }
+    .mixName { margin-top: 0; }
+}
+@container (max-height: 415px) {
+    .mixDescription, .mixNowSlot { display: none; }
+    .emptyState { padding-bottom: 0; }
+    .mixControls { margin-top: 6px; }
+}
+@container (max-height: 300px) {
+    .mixStage { position: static; }
+    .mixBackdrop { bottom: 42px; }
+    .mixMeta, .emptyIcon, .emptyDesc { display: none; }
+    .emptyState { gap: 0; }
+    .emptyText { font-size: 18px; }
+    .mixName { position: absolute; top: 17px; left: 18px; font-size: 22px; }
+    .moodGrid { max-width: none; }
+    .moodTile { padding-inline: 8px; }
+    .moodTileName { font-size: 12px; }
+}
+@container (max-height: 300px) and (max-width: 559px) {
+    .moodTileName, .mixName { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .desc-fade-enter-active, .desc-fade-leave-active,
+    .panel-enter-active, .panel-leave-active,
+    .panel-enter-active .settingsPanel, .panel-leave-active .settingsPanel { transition: none; }
 }
 </style>
 

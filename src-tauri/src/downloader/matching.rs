@@ -25,7 +25,7 @@ const UNWANTED: &[&str] = &[
     "live", "cover", "karaoke", "instrumental", "remix", "sped up", "speed up", "slowed",
     "reverb", "nightcore", "8d", "1 hour", "10 hours", "loop", "reaction", "tutorial",
     "lesson", "acapella", "a cappella", "bass boosted", "piano version", "minus", "минус",
-    "кавер", "караоке", "live version", "concert", "концерт", "remastered live",
+    "кавер", "караоке", "concert", "концерт", "ремикс", "acoustic", "акустика", "spedup",
 ];
 
 /// Lowercased words of letters/digits only.
@@ -50,7 +50,7 @@ fn padded(s: &str) -> String {
     format!(" {} ", words(s).join(" "))
 }
 
-/// The requested title without "(feat.
+/// Omit parenthesized versions and featured artists when matching the base title.
 fn core_title(title: &str) -> String {
     let mut out = String::with_capacity(title.len());
     let mut depth = 0i32;
@@ -67,10 +67,7 @@ fn core_title(title: &str) -> String {
         .iter()
         .filter_map(|m| lower.find(m))
         .min();
-    match cut {
-        Some(i) => out[..i].to_string(),
-        None => out,
-    }
+    lower[..cut.unwrap_or(lower.len())].to_string()
 }
 
 /// First credited artist ("A, B & C feat. D" -> "A").
@@ -80,19 +77,19 @@ fn primary_artist(artist: &str) -> String {
         .iter()
         .filter_map(|m| lower.find(m))
         .min();
-    match cut {
-        Some(i) => artist[..i].trim().to_string(),
-        None => artist.trim().to_string(),
-    }
+    lower[..cut.unwrap_or(lower.len())].trim().to_string()
 }
 
 pub fn score(target: &Target, c: &Candidate) -> i32 {
     let cand_title = padded(&c.title);
     let uploader = padded(&c.uploader);
-    let haystack = format!("{}{}", cand_title, uploader);
     let mut s = 0i32;
 
-    let title_words = words(&core_title(target.title));
+    let core = core_title(target.title);
+    let mut title_words = words(&core);
+    if title_words.is_empty() {
+        title_words = words(target.title);
+    }
     if !title_words.is_empty() {
         let hit = title_words
             .iter()
@@ -100,21 +97,26 @@ pub fn score(target: &Target, c: &Candidate) -> i32 {
             .count();
         let coverage = hit as f64 / title_words.len() as f64;
         s += (coverage * 35.0).round() as i32;
-        if coverage < 0.5 {
-            s -= 40;
+        if coverage < 0.75 {
+            return 0;
         }
     }
 
     let artist_words = words(&primary_artist(target.artist));
     if !artist_words.is_empty() {
         let artist_phrase = format!(" {} ", artist_words.join(" "));
-        if haystack.contains(&artist_phrase) {
-            s += 20;
-        } else {
-            s -= 10;
+        let compact = artist_words.concat();
+        let channel = uploader.split_whitespace().collect::<String>();
+        let channel_match = uploader.contains(&artist_phrase)
+            || ["", "vevo", "official", "topic", "music"].iter().any(|suffix| channel == format!("{compact}{suffix}"));
+        if !channel_match && !cand_title.contains(&artist_phrase) {
+            return 0;
         }
-        if uploader.contains(&artist_phrase) && uploader.contains(" topic ") {
+        s += 20;
+        if channel_match && uploader.contains(" topic ") {
             s += 15;
+        } else if channel_match {
+            s += 5;
         }
     }
 
@@ -126,19 +128,27 @@ pub fn score(target: &Target, c: &Candidate) -> i32 {
             d if d <= 10.0 => 10,
             d if d <= 20.0 => 0,
             d if d <= 40.0 => -20,
-            _ => -45,
+            _ => return 0,
         };
     }
 
     let wanted_title = padded(target.title);
-    let mut penalty = 0;
+    let artist = padded(target.artist);
+    // A close duration must not make an explicitly different version acceptable.
     for marker in UNWANTED {
         let m = format!(" {} ", marker);
-        if cand_title.contains(&m) && !wanted_title.contains(&m) {
-            penalty += 45;
+        if cand_title.contains(&m) && !wanted_title.contains(&m) && !artist.contains(&m) {
+            return 0;
         }
     }
-    s -= penalty.min(90);
+    // Require explicit version tags, but allow ordinary titles like "Live Forever".
+    let base = padded(&core);
+    for marker in ["remix", "live", "instrumental", "acoustic", "karaoke", "slowed", "sped up"] {
+        let m = format!(" {marker} ");
+        if wanted_title.contains(&m) && !base.contains(&m) && !cand_title.contains(&m) {
+            return 0;
+        }
+    }
 
     if cand_title.contains(" audio ") {
         s += 4;
@@ -197,6 +207,29 @@ mod tests {
         let t = Target { title: "Blinding Lights", artist: "The Weeknd", duration_secs: Some(200) };
         let remix = cand("Blinding Lights - The Weeknd (SPARKZ Remix)", "SPARKZ", 204.9);
         assert!(rank(&t, &[remix]).is_empty());
+    }
+
+    #[test]
+    fn exact_duration_cannot_override_a_wrong_recording() {
+        let t = Target { title: "Intro", artist: "The xx", duration_secs: Some(128) };
+        let list = [
+            cand("Intro", "Another Artist - Topic", 128.0),
+            cand("The xx - Intro (Remix)", "The xx - Topic", 128.0),
+            cand("Intro (Live)", "The xx", 128.0),
+            cand("The xx - Intro (кавер)", "Covers", 128.0),
+            cand("Intro", "The xx - Topic", 240.0),
+        ];
+        assert!(rank(&t, &list).is_empty());
+        assert_eq!(rank(&t, &[cand("Intro", "ThexxVEVO", 128.0)]).len(), 1);
+    }
+
+    #[test]
+    fn explicit_version_and_unicode_case_mapping() {
+        let t = Target { title: "İz (Remix)", artist: "İpek, Duo", duration_secs: Some(120) };
+        let list = [cand("İz", "İpek - Topic", 120.0), cand("İz (Remix)", "İpek", 122.0)];
+        let hits = rank(&t, &list);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "İz (Remix)");
     }
 
     #[test]

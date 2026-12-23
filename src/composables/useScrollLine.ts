@@ -4,7 +4,7 @@ import { ref, computed, nextTick } from 'vue'
  * Horizontal card row with arrow navigation: adaptive `--card-w`, `canPrev`/`canNext`. Call
  * `observe()` after the list mounts.
  */
-export function useScrollLine(baseItemWidth = 190, gap = 16) {
+export function useScrollLine(baseItemWidth = 190, gap = 16, maxVisible?: number) {
   const el = ref<HTMLElement | null>(null)
   const scrollLeft = ref(0)
   const scrollMax = ref(0)
@@ -17,7 +17,10 @@ export function useScrollLine(baseItemWidth = 190, gap = 16) {
     if (!node) return
     const cw = node.clientWidth
     if (cw > 0) {
-      const n = Math.max(1, Math.floor((cw + gap) / (baseItemWidth + gap)))
+      const count = (cw + gap) / (baseItemWidth + gap)
+      const n = maxVisible
+        ? Math.min(maxVisible, Math.max(cw >= 280 ? 2 : 1, Math.round(count)))
+        : Math.max(1, Math.floor(count))
       itemWidth.value = (cw - (n - 1) * gap) / n
       measured.value = true
     }
@@ -34,7 +37,19 @@ export function useScrollLine(baseItemWidth = 190, gap = 16) {
   function scrollByPage(dir: 1 | -1) {
     const node = el.value
     if (!node) return
-    node.scrollBy({ left: dir * node.clientWidth * 0.9, behavior: 'smooth' })
+    const step = itemWidth.value + gap
+    const visible = Math.round((node.clientWidth + gap) / step)
+    const first = Math.round(node.scrollLeft / step)
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    // Change snapped pages as a unit so neither edge shows a partial tile.
+    const snap = getComputedStyle(node).scrollSnapType !== 'none'
+    node.scrollTo({
+      left: (first + dir * visible) * step,
+      behavior: reduced || snap ? 'instant' : 'smooth',
+    })
+    if (snap && !reduced) {
+      node.animate([{ opacity: 0.65 }, { opacity: 1 }], { duration: 155, easing: 'ease-out' })
+    }
   }
   function observe() {
     const node = el.value

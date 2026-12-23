@@ -3,9 +3,7 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { goBackOrHome } from '../router'
 
-import CoverImage from '../components/CoverImage.vue'
 import DownloadIcon from '../components/Icons/DownloadIcon.vue'
-import LoadingSpinner from '../components/LoadingSpinner.vue'
 import ConfirmModal from '../components/ConfirmModal.vue'
 import DownloadTrackRow from '../components/DownloadTrackRow.vue'
 import DownloadAlbumCard from '../components/DownloadAlbumCard.vue'
@@ -19,51 +17,68 @@ import { albumsCountText, tracksCountText } from '../utils/format'
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
-const { artistDetail, artistTracks, enqueue, notQueued, ytdlpMissing } = useDownloads()
+const { artistDetail, cachedArtist, artistCatalog, enqueue, notQueued, ytdlpMissing } = useDownloads()
 
 const artistId = computed(() => {
     const raw = Array.isArray(route.params.id) ? route.params.id[0] : route.params.id
     return Number(raw)
 })
 
-const detail = ref<ExternalArtistDetail | null>(null)
-const loading = ref(true)
-const notFound = ref(false)
-const trackCount = ref<number | null>(null)
+const detail = ref<ExternalArtistDetail | null>(cachedArtist(artistId.value) ?? null)
+const loading = ref(!detail.value)
+const loadFailed = ref(false)
+const preview = window.history.state ?? {}
+function knownCount(profile: ExternalArtistDetail | null) {
+    if (!profile) return null
+    const catalog = artistCatalog(profile)
+    return catalog.complete ? catalog.tracks.length : null
+}
+const trackCount = ref<number | null>(knownCount(detail.value))
+const countFailed = ref(false)
+const picture = computed(() => detail.value?.picture_url || preview.artistPicture || (loading.value ? null : defaultCover))
+function onPictureError(event: Event) {
+    const img = event.target as HTMLImageElement
+    if (img.getAttribute('src') !== defaultCover) img.src = defaultCover
+}
 let loadId = 0
 
 async function load(id: number) {
     const requestId = ++loadId
-    loading.value = true
-    trackCount.value = null
-    notFound.value = false
-    detail.value = null
+    detail.value = cachedArtist(id) ?? null
+    loading.value = !detail.value
+    trackCount.value = knownCount(detail.value)
+    countFailed.value = false
+    loadFailed.value = false
     busyPopular.value = false
     donePopular.value = false
     popularRedownloadOpen.value = false
-    if (!Number.isFinite(id)) { loading.value = false; notFound.value = true; return }
+    if (!Number.isFinite(id)) { loading.value = false; return }
     try {
-        const d = await artistDetail(id)
+        const d = detail.value ?? await artistDetail(id)
         if (requestId !== loadId) return
         detail.value = d
-        notFound.value = d === null
-        if (d?.albums.length) {
-            void artistTracks(id).then(
-                tracks => {
-                    if (requestId !== loadId || !detail.value) return
-                    trackCount.value = tracks.length
-                    if (!detail.value.top_tracks.length) {
-                        detail.value.top_tracks = tracks.slice(0, PREVIEW_COUNT).map(track => ({ ...track }))
-                    }
-                },
-                error => console.error('Ошибка загрузки каталога исполнителя:', error),
-            )
-        }
+        if (d) void countTracks(d, requestId)
     } catch (e) {
         console.error('Ошибка загрузки исполнителя:', e)
-        if (requestId === loadId) notFound.value = true
+        if (requestId === loadId) loadFailed.value = true
     } finally {
         if (requestId === loadId) loading.value = false
+    }
+}
+
+// Only count while the profile is open. The list takes over on scroll.
+async function countTracks(profile: ExternalArtistDetail, requestId: number) {
+    const catalog = artistCatalog(profile)
+    try {
+        while (requestId === loadId && !catalog.complete) await catalog.next()
+        if (requestId !== loadId || !detail.value) return
+        trackCount.value = catalog.tracks.length
+        if (!detail.value.top_tracks.length) {
+            detail.value.top_tracks = [...catalog.tracks].sort((a, b) => b.rank - a.rank).slice(0, PREVIEW_COUNT)
+        }
+    } catch (error) {
+        if (requestId === loadId) countFailed.value = true
+        console.error('Ошибка загрузки каталога исполнителя:', error)
     }
 }
 
@@ -147,50 +162,41 @@ const { confirmTrack, confirmMessage, confirmRedownload } = useRedownloadConfirm
 
 <template>
     <div class="pageRoot">
-        <LoadingSpinner v-if="loading" />
-
-        <template v-else-if="notFound || !detail">
-            <button type="button" class="backBtn" @click="goBack">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
-                <span>{{ t('downloads.back') }}</span>
-            </button>
-            <div class="emptyAlbums">
-                <div class="emptyIcon"><DownloadIcon width="20" height="20" /></div>
-                <div class="emptyText">{{ t('downloads.artistNotFound') }}</div>
-            </div>
-        </template>
-
-        <div v-else class="artistLayout">
+        <div class="artistLayout">
             <aside class="artistAside">
                 <button type="button" class="backBtn" @click="goBack">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
                     <span>{{ t('downloads.back') }}</span>
                 </button>
-                <div class="pageHat">
+                <div v-if="loading || detail" class="pageHat">
                     <div class="coverWrap">
-                        <CoverImage :src="detail.picture_url" :fallback="defaultCover" class="cover" alt="avatar" />
+                        <img v-if="picture" class="cover" :src="picture" alt="" draggable="false"
+                            fetchpriority="high" decoding="sync" @error="onPictureError" />
                     </div>
                     <div class="dataZone">
                         <div class="info">
                             <div class="listType">{{ t('downloads.artistLabel') }}</div>
-                            <h2 v-truncate class="listName">{{ detail.name }}</h2>
-                            <div v-if="detail.album_count || trackCount !== null" class="badges">
-                                <div v-if="detail.album_count" class="badge">
-                                    <b>{{ detail.album_count }}</b>
+                            <h2 v-truncate class="listName">{{ detail?.name ?? preview.artistName }}</h2>
+                            <div class="badges">
+                                <div class="badge" :aria-busy="loading">
+                                    <b v-if="detail">{{ detail.album_count }}</b>
+                                    <i v-else class="countPlaceholder" aria-hidden="true"></i>
                                     <span>{{ albumsLabel }}</span>
                                 </div>
-                                <div v-if="trackCount !== null" class="badge">
-                                    <b>{{ trackCount }}</b>
+                                <div class="badge" :aria-busy="trackCount === null && !countFailed">
+                                    <b v-if="trackCount !== null">{{ trackCount }}</b>
+                                    <b v-else-if="countFailed" v-tooltip="t('downloads.artistTracksLoadError')">-</b>
+                                    <i v-else class="countPlaceholder" aria-hidden="true"></i>
                                     <span>{{ tracksLabel }}</span>
                                 </div>
                             </div>
                         </div>
-                        <div v-if="detail.top_tracks.length" class="controls">
+                        <div v-if="loading || detail?.top_tracks.length || (trackCount === null && !countFailed)" class="controls">
                             <button
                                 type="button"
                                 class="primaryBtn"
                                 :class="{ done: donePopular }"
-                                :disabled="busyPopular || donePopular || ytdlpMissing"
+                                :disabled="!detail?.top_tracks.length || busyPopular || donePopular || ytdlpMissing"
                                 @click="downloadPopular"
                             >
                                 <span v-if="busyPopular" class="btnSpinner"></span>
@@ -203,7 +209,16 @@ const { confirmTrack, confirmMessage, confirmRedownload } = useRedownloadConfirm
                 </div>
             </aside>
 
-            <div class="artistMain">
+            <div v-if="loading" class="artistMain" role="status">
+                <h3 class="lineTitle">{{ t('downloads.artistLoading') }}</h3>
+                <div v-for="n in 5" :key="n" class="pendingTrack" aria-hidden="true"></div>
+            </div>
+            <div v-else-if="!detail" class="emptyAlbums" role="status">
+                <div class="emptyIcon"><DownloadIcon width="20" height="20" /></div>
+                <div class="emptyText">{{ t(loadFailed ? 'downloads.artistError' : 'downloads.artistNotFound') }}</div>
+                <button v-if="loadFailed" type="button" class="primaryBtn" @click="load(artistId)">{{ t('downloads.action.retry') }}</button>
+            </div>
+            <div v-else class="artistMain">
                 <section v-if="detail.top_tracks.length || detail.albums.length" class="pageLine">
                     <div v-if="detail.top_tracks.length" class="lineHat">
                         <h3 class="lineTitle">{{ t('downloads.popularTracks') }}</h3>
@@ -293,6 +308,26 @@ const { confirmTrack, confirmMessage, confirmRedownload } = useRedownloadConfirm
     min-width: 0;
     padding-top: 44px;
 }
+.pendingTrack {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    height: 64px;
+}
+.pendingTrack::before, .pendingTrack::after {
+    content: "";
+    background: hsla(0, 0%, 100%, 0.06);
+    border-radius: 8px;
+}
+.pendingTrack::before { width: 48px; height: 48px; }
+.pendingTrack::after { width: 40%; height: 14px; }
+.pendingTrack:nth-child(odd)::after { width: 30%; }
+@media (max-width: 768px) {
+    .artistLayout { flex-direction: column; gap: 20px; }
+    .artistAside { position: static; width: 100%; }
+    .artistMain { width: 100%; padding-top: 0; }
+    .artistAside .pageHat .coverWrap { width: min(55vw, 240px); }
+}
 
 .backBtn {
     display: flex;
@@ -309,7 +344,7 @@ const { confirmTrack, confirmMessage, confirmRedownload } = useRedownloadConfirm
     user-select: none;
     transition: background-color var(--duration-hover) var(--ease-smooth), color var(--duration-hover) var(--ease-smooth);
 }
-.backBtn:hover {
+.backBtn:focus-visible, .backBtn:hover {
     background-color: hsla(0, 0%, 100%, 0.06);
     color: #fff;
 }
@@ -329,7 +364,10 @@ const { confirmTrack, confirmMessage, confirmRedownload } = useRedownloadConfirm
     border-radius: 16px;
     overflow: hidden;
     background-color: #202020;
-    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.35);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .pageHat .coverWrap:not(:has(img)) { animation: waiting 1s ease-in-out infinite alternate; }
+    @keyframes waiting { to { background-color: hsla(0, 0%, 100%, 0.08); } }
 }
 .pageHat .cover {
     user-select: none;
@@ -386,6 +424,13 @@ const { confirmTrack, confirmMessage, confirmRedownload } = useRedownloadConfirm
     background-color: hsla(0, 0%, 100%, 0.05);
     user-select: none;
     white-space: nowrap;
+}
+.countPlaceholder {
+    display: inline-block;
+    width: 22px;
+    height: 13px;
+    border-radius: 5px;
+    background: hsla(0, 0%, 100%, 0.16);
 }
 .badge b {
     font-size: 16px;
@@ -537,5 +582,12 @@ const { confirmTrack, confirmMessage, confirmRedownload } = useRedownloadConfirm
     font-size: 14px;
     font-weight: 600;
     color: hsla(0, 0%, 100%, 0.7);
+}
+.pageRoot :deep(button:focus-visible) {
+    background-color: hsl(var(--accent-h), min(var(--accent-s), 45%), 32%);
+    color: white;
+}
+@media (prefers-reduced-motion: reduce) {
+    .pageRoot :deep(*) { animation: none !important; transition: none !important; }
 }
 </style>

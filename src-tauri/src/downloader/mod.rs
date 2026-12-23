@@ -68,6 +68,10 @@ impl ErrorKind {
         }
     }
 
+    fn try_next_candidate(self) -> bool {
+        matches!(self, ErrorKind::Unavailable | ErrorKind::AuthRequired | ErrorKind::Format)
+    }
+
     fn is_transient(self) -> bool {
         matches!(self, ErrorKind::Network | ErrorKind::RateLimited)
     }
@@ -159,6 +163,11 @@ pub struct DownloadItem {
 #[derive(Debug, Clone, Serialize)]
 pub struct QueueSnapshot {
     pub items: Vec<DownloadItem>,
+    pub batch_success: usize,
+}
+
+fn queue_snapshot(m: &mut Manager) -> QueueSnapshot {
+    QueueSnapshot { items: m.items.clone(), batch_success: m.batch_success }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -208,6 +217,7 @@ struct Manager {
     controls: HashMap<u64, Arc<Control>>,
     batch_total: usize,
     batch_done: usize,
+    batch_success: usize,
     last_progress_emit: Option<Instant>,
     resolved: Option<Resolved>,
     tools: ToolsState,
@@ -261,6 +271,9 @@ fn load_queue(app: &AppHandle, m: &mut Manager) {
         if item.stage.is_active() {
             item.stage = Stage::Queued;
         }
+        if item.stage == Stage::Queued {
+            m.batch_total += 1;
+        }
         item.progress = 0.0;
         item.speed_bps = None;
         item.eta_secs = None;
@@ -303,7 +316,7 @@ fn cleanup_legacy_files(app: &AppHandle) {
 }
 
 fn emit_queue(app: &AppHandle) {
-    let snap = with(app, |m| QueueSnapshot { items: m.items.clone() });
+    let snap = with(app, queue_snapshot);
     let _ = app.emit("downloads_queue", snap);
 }
 
@@ -321,7 +334,7 @@ fn report_titlebar(app: &AppHandle) {
 }
 
 pub fn snapshot(app: &AppHandle) -> QueueSnapshot {
-    let snap = with(app, |m| QueueSnapshot { items: m.items.clone() });
+    let snap = with(app, queue_snapshot);
     pump(app);
     snap
 }
@@ -340,60 +353,69 @@ fn item_identity(i: &DownloadItem) -> String {
 /// Queues tracks; returns their item ids (an existing id for duplicates).
 pub fn enqueue(app: &AppHandle, requests: Vec<DownloadRequest>) -> Vec<u64> {
     let ids = with(app, |m| {
-        let mut ids = Vec::with_capacity(requests.len());
-        for req in requests {
-            let title = req.title.trim().to_string();
-            let artist = req.artist.trim().to_string();
-            if title.is_empty() && req.source_url.is_none() {
-                continue;
-            }
-            let key = identity(&artist, &title, req.album.as_deref(), req.source_url.as_deref());
-            if let Some(existing) = m.items.iter_mut().find(|i| item_identity(i) == key) {
-                match existing.stage {
-                    Stage::Error => {
-                        reset_for_retry(existing);
-                        m.batch_total += 1;
-                        ids.push(existing.id);
-                        continue;
-                    }
-                    Stage::Done if req.force => {}
-                    _ => {
-                        ids.push(existing.id);
-                        continue;
-                    }
-                }
-            }
-            let id = m.next_id.max(1);
-            m.next_id = id + 1;
-            m.items.push(DownloadItem {
-                id,
-                title,
-                artist,
-                album: req.album.filter(|s| !s.trim().is_empty()),
-                duration_secs: req.duration_secs,
-                cover_url: req.cover_url,
-                album_id: req.album_id,
-                genre: req.genre,
-                source_url: req.source_url,
-                thumbnail_url: req.thumbnail_url,
-                stage: Stage::Queued,
-                progress: 0.0,
-                speed_bps: None,
-                eta_secs: None,
-                source: None,
-                media_url: None,
-                error: None,
-                file_path: None,
-            });
-            m.batch_total += 1;
-            ids.push(id);
-        }
+        let ids = add_requests(m, requests);
         save_queue(app, m);
         ids
     });
     emit_queue(app);
     report_titlebar(app);
     pump(app);
+    ids
+}
+
+fn add_requests(m: &mut Manager, requests: Vec<DownloadRequest>) -> Vec<u64> {
+    // The latest entry wins, including a re-download in progress.
+    let mut index: HashMap<_, _> = m.items.iter().enumerate().map(|(i, item)| (item_identity(item), i)).collect();
+    let mut ids = Vec::with_capacity(requests.len());
+    for req in requests {
+        let title = req.title.trim().to_string();
+        let artist = req.artist.trim().to_string();
+        if title.is_empty() && req.source_url.is_none() {
+            continue;
+        }
+        let key = identity(&artist, &title, req.album.as_deref(), req.source_url.as_deref());
+        if let Some(&pos) = index.get(&key) {
+            let existing = &mut m.items[pos];
+            match existing.stage {
+                Stage::Error => {
+                    reset_for_retry(existing);
+                    m.batch_total += 1;
+                    ids.push(existing.id);
+                    continue;
+                }
+                Stage::Done if req.force => {}
+                _ => {
+                    ids.push(existing.id);
+                    continue;
+                }
+            }
+        }
+        let id = m.next_id.max(1);
+        m.next_id = id + 1;
+        index.insert(key, m.items.len());
+        m.items.push(DownloadItem {
+            id,
+            title,
+            artist,
+            album: req.album.filter(|s| !s.trim().is_empty()),
+            duration_secs: req.duration_secs,
+            cover_url: req.cover_url,
+            album_id: req.album_id,
+            genre: req.genre,
+            source_url: req.source_url,
+            thumbnail_url: req.thumbnail_url,
+            stage: Stage::Queued,
+            progress: 0.0,
+            speed_bps: None,
+            eta_secs: None,
+            source: None,
+            media_url: None,
+            error: None,
+            file_path: None,
+        });
+        m.batch_total += 1;
+        ids.push(id);
+    }
     ids
 }
 
@@ -409,35 +431,43 @@ fn reset_for_retry(item: &mut DownloadItem) {
 
 /// Cancels an active job or removes a finished one from the list.
 pub fn cancel(app: &AppHandle, id: u64) {
-    // Killing the process tree takes a moment: do not hold the queue lock for it.
-    if let Some(control) = with(app, |m| m.controls.get(&id).cloned()) {
+    remove_jobs(app, Some(id));
+}
+
+pub fn cancel_all(app: &AppHandle) {
+    remove_jobs(app, None);
+}
+
+fn remove_jobs(app: &AppHandle, id: Option<u64>) {
+    let controls = with(app, |m| {
+        let controls = remove_items(m, id);
+        save_queue(app, m);
+        controls
+    });
+    // Killing a process tree can block. Keep it outside the queue lock.
+    for control in controls {
         control.cancel();
     }
-    with(app, |m| {
-        if let Some(pos) = m.items.iter().position(|i| i.id == id) {
-            let stage = m.items[pos].stage;
-            m.items.remove(pos);
-            if stage == Stage::Queued || stage.is_active() {
-                m.batch_total = m.batch_total.saturating_sub(1);
-            }
-        }
-        save_queue(app, m);
-    });
     emit_queue(app);
     report_titlebar(app);
 }
 
-pub fn cancel_all(app: &AppHandle) {
-    let ids: Vec<u64> = with(app, |m| {
-        m.items
-            .iter()
-            .filter(|i| i.stage == Stage::Queued || i.stage.is_active())
-            .map(|i| i.id)
-            .collect()
+fn remove_items(m: &mut Manager, id: Option<u64>) -> Vec<Arc<Control>> {
+    let mut controls = Vec::new();
+    m.items.retain(|item| {
+        let pending = item.stage == Stage::Queued || item.stage.is_active();
+        if !id.map_or(pending, |id| item.id == id) {
+            return true;
+        }
+        if pending {
+            m.batch_total = m.batch_total.saturating_sub(1);
+            if let Some(control) = m.controls.get(&item.id) {
+                controls.push(control.clone());
+            }
+        }
+        false
     });
-    for id in ids {
-        cancel(app, id);
-    }
+    controls
 }
 
 pub fn retry(app: &AppHandle, ids: Option<Vec<u64>>) {
@@ -589,20 +619,21 @@ fn worker_loop(app: AppHandle) {
         let result = run_job(&app, &job, &control);
         finish_job(&app, job.id, result);
     }
-    let idle = with(&app, |m| {
-        m.workers == 0 && !m.items.iter().any(|i| i.stage == Stage::Queued || i.stage.is_active())
+    let finished = with(&app, |m| {
+        if m.workers > 0 || m.items.iter().any(|i| i.stage == Stage::Queued || i.stage.is_active()) {
+            return None;
+        }
+        let total = m.batch_total.max(m.batch_done);
+        m.batch_done = 0;
+        m.batch_total = 0;
+        m.batch_success = 0;
+        Some(total)
     });
-    if idle {
-        if let Ok(lib) = app.state::<crate::LibraryState>().0.lock() {
+    if let Some(total) = finished {
+        crate::report_download_progress(&app, total, total);
+        if let Ok(lib) = app.state::<crate::LibraryState>().lock() {
             let _ = lib.resume_pending_audio_feature_analysis(None);
         }
-        let (done, total) = with(&app, |m| {
-            let r = (m.batch_done, m.batch_total);
-            m.batch_done = 0;
-            m.batch_total = 0;
-            r
-        });
-        crate::report_download_progress(&app, total.max(done), total.max(done));
     }
 }
 
@@ -614,6 +645,7 @@ fn finish_job(app: &AppHandle, id: u64, result: Result<PathBuf, JobError>) {
         item.eta_secs = None;
         match result {
             Ok(path) => {
+                m.batch_success += 1;
                 item.stage = Stage::Done;
                 item.progress = 1.0;
                 item.file_path = Some(path.to_string_lossy().into_owned());
@@ -752,7 +784,8 @@ fn run_job(app: &AppHandle, job: &DownloadItem, control: &Control) -> Result<Pat
     );
     control.check()?;
 
-    let target = unique_path(&downloads, &job.artist, &job.title, ext);
+    let target = unique_path(&downloads, &job.artist, &job.title, ext)
+        .map_err(|e| JobError::new(ErrorKind::Disk, format!("Не удалось создать файл: {}", e)))?;
     std::fs::rename(&playable, &target)
         .or_else(|_| std::fs::copy(&playable, &target).map(|_| ()))
         .map_err(|e| {
@@ -849,8 +882,7 @@ fn find_and_download(
                 Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
                 Err(e) => {
                     work.clear();
-                    let next_candidate =
-                        matches!(e.kind, ErrorKind::Unavailable | ErrorKind::AuthRequired | ErrorKind::Format);
+                    let next_candidate = e.kind.try_next_candidate();
                     let fatal = matches!(e.kind, ErrorKind::Cookies | ErrorKind::Disk | ErrorKind::ToolMissing);
                     keep_most_actionable(&mut failure, e);
                     if fatal {
@@ -1308,7 +1340,7 @@ fn sanitize_component(s: &str) -> String {
 
 /// `Artist - Title.ext`, with " (2)"... when taken; reserved by creating an empty file, so two
 /// workers cannot share a path.
-fn unique_path(dir: &Path, artist: &str, title: &str, ext: &str) -> PathBuf {
+fn unique_path(dir: &Path, artist: &str, title: &str, ext: &str) -> std::io::Result<PathBuf> {
     let base = match (artist.trim().is_empty(), title.trim().is_empty()) {
         (false, false) => format!("{} - {}", sanitize_component(artist), sanitize_component(title)),
         (true, false) => sanitize_component(title),
@@ -1323,7 +1355,8 @@ fn unique_path(dir: &Path, artist: &str, title: &str, ext: &str) -> PathBuf {
                 candidate = dir.join(format!("{} ({}).{}", base, n, ext));
                 n += 1;
             }
-            _ => return candidate,
+            Ok(_) => return Ok(candidate),
+            Err(e) => return Err(e),
         }
     }
 }
@@ -1344,6 +1377,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn re_downloads_use_latest_entry_and_bulk_cancel_preserves_history() {
+        let request = |title: &str, force: bool| -> DownloadRequest {
+            serde_json::from_value(serde_json::json!({"artist":"Band","title":title,"force":force})).unwrap()
+        };
+        let mut m = Manager::default();
+        add_requests(&mut m, vec![request("One", false), request("Two", false)]);
+        m.items[0].stage = Stage::Done;
+        m.items[1].stage = Stage::Error;
+        m.batch_total = 0;
+        let ids = add_requests(&mut m, vec![request("One", true), request("One", true), request("Three", false)]);
+        assert_eq!(ids, [3, 3, 4]);
+        assert_eq!(m.batch_total, 2);
+        m.items[2].stage = Stage::Downloading;
+        m.controls.insert(3, Arc::new(Control::default()));
+        assert_eq!(remove_items(&mut m, None).len(), 1);
+        assert_eq!(m.batch_total, 0);
+        assert_eq!(m.items.len(), 2);
+        assert_eq!(m.items[0].stage, Stage::Done);
+        assert_eq!(m.items[1].stage, Stage::Error);
+    }
+
+    #[test]
     fn progress_reserves_only_the_first_twenty_percent_for_search() {
         assert_eq!(search_progress(Duration::ZERO), 0.0);
         assert_eq!(search_progress(SEARCH_RAMP / 2), 0.1);
@@ -1358,10 +1413,11 @@ mod tests {
     fn file_names_are_safe_and_unique() {
         let dir = std::env::temp_dir().join(format!("lfm-dl-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let first = unique_path(&dir, "AC/DC", "Back In Black?", "m4a");
+        assert!(unique_path(&dir.join("missing"), "A", "B", "m4a").is_err());
+        let first = unique_path(&dir, "AC/DC", "Back In Black?", "m4a").unwrap();
         assert_eq!(first.file_name().unwrap().to_str().unwrap(), "AC DC - Back In Black.m4a");
         std::fs::write(&first, b"x").unwrap();
-        let second = unique_path(&dir, "AC/DC", "Back In Black?", "m4a");
+        let second = unique_path(&dir, "AC/DC", "Back In Black?", "m4a").unwrap();
         assert_eq!(second.file_name().unwrap().to_str().unwrap(), "AC DC - Back In Black (2).m4a");
         assert_eq!(sanitize_component("CON"), "_CON");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1415,7 +1471,7 @@ mod tests {
         let queries = std::env::var("LFM_LIVE_QUERIES")
             .unwrap_or_else(|_| "the weeknd blinding lights|кино группа крови|daft punk get lucky".into());
         for q in queries.split('|') {
-            let page = crate::external::search_tracks(q, None, None, 0, 5);
+            let page = crate::external::search_tracks(q, None, None, 0, 5).expect("catalog search");
             let track = page.tracks.first().expect("deezer hit");
             println!("\n== {} — {} ({:?}s)", track.artist, track.title, track.duration_secs);
             let target = Target {
@@ -1459,8 +1515,12 @@ mod tests {
                         }
                         Err(e) => {
                             println!("  {} download failed: {:?} {}", source.label(), e.kind, e.message);
+                            let next = e.kind.try_next_candidate();
                             outcome = Err(e);
                             work.clear();
+                            if !next {
+                                break;
+                            }
                         }
                     }
                 }

@@ -15,7 +15,8 @@ const { t, setLanguage } = useI18n();
 const updater = useUpdater();
 const { saveState } = usePlayer();
 
-const generalKeys: SettingKey[] = ['discord_rpc_enabled', 'auto_update_check', 'dev_mode'];
+const generalKeys: SettingKey[] = ['discord_rpc_enabled', 'auto_update_check'];
+if (import.meta.env.DEV) generalKeys.push('dev_mode');
 const generalItems = computed(() => generalKeys
     .filter(key => key !== 'auto_update_check' || updater.supported.value)
     .map(key => settingItems.find(i => i.key === key)!));

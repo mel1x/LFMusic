@@ -22,6 +22,9 @@ export interface TrackStatistics {
 export interface TopArtist {
   name: string
   listen_count: number
+  full_listen_count: number
+  skip_count: number
+  early_skip_count: number
   total_listened_secs: number
   track_count: number
 }

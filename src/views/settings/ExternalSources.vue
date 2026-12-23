@@ -29,7 +29,11 @@ const {
 const isAndroid = isAndroidRuntime();
 
 const externalKeys: SettingKey[] = ['external_album_order', 'external_supplement_missing', 'external_track_covers', 'external_artist_avatars', 'show_downloads_page'];
-const externalItems = computed(() => externalKeys.map(key => settingItems.find(i => i.key === key)!));
+const externalItems = computed(() => {
+    const keys: SettingKey[] = [...externalKeys];
+    if (settings.value.show_downloads_page && !isAndroid) keys.push('download_discovery');
+    return keys.map(key => settingItems.find(i => i.key === key)!);
+});
 
 const networkSourceKeys: SettingKey[] = ['external_album_order', 'external_supplement_missing', 'external_track_covers', 'external_artist_avatars'];
 

@@ -43,12 +43,15 @@ import ConfirmModal from '../components/ConfirmModal.vue'
 import CoverImage from '../components/CoverImage.vue'
 import DownloadTrackRow from '../components/DownloadTrackRow.vue'
 import DownloadAlbumCard from '../components/DownloadAlbumCard.vue'
+import DownloadDiscovery from '../components/DownloadDiscovery.vue'
 
 import defaultCover from '../assets/cover.webp'
 import defaultTrackCover from '../assets/trackCover.webp'
 
 import {
     useDownloads,
+    withDownloadTimeout,
+    downloadArtistRoute,
     useKeepDownloadedInLibrary,
     useRedownloadConfirm,
 } from '../composables/useDownloads'
@@ -84,7 +87,7 @@ const {
     checkUpdates,
     refreshTools,
     trackKey,
-    formatSpeed,
+    batch,
 } = useDownloads()
 
 const initialRouteQ = (() => {
@@ -92,7 +95,9 @@ const initialRouteQ = (() => {
     return (Array.isArray(v) ? v[0] : v) || ''
 })()
 if (initialRouteQ) setSavedState(null)
-const restored = getSavedState()
+const queuePage = route.path === '/downloads/queue'
+const restored = queuePage ? null : getSavedState()
+const pageReady = ref(false)
 
 const searchInput = ref<HTMLInputElement | null>(null)
 useTypeToSearch(searchInput)
@@ -124,7 +129,11 @@ function onInput(e: Event) {
 }
 function submitNow() {
     if (debounceTimer) clearTimeout(debounceTimer)
-    query.value = rawSearch.value.trim()
+    const q = rawSearch.value.trim()
+    if (q !== query.value) query.value = q
+    else if (linkError.value) void runLink(q)
+    else if (searchError.value) void runSearch(q)
+    else if (loadMoreError.value && tab.value === 'tracks') retryMore()
     remember()
 }
 function clearSearch() {
@@ -193,13 +202,15 @@ function useHint() {
 type Tab = SavedTab
 const tab = ref<Tab>(restored?.tab ?? 'all')
 const PAGE = 30
+const SEARCH_TIMEOUT_MS = 8000
 const tracks = ref<ExternalSearchTrack[]>(restored?.tracks ?? [])
 const albums = ref<ExternalSearchAlbum[]>(restored?.albums ?? [])
 const artists = ref<ExternalSearchArtist[]>(restored?.artists ?? [])
 const searching = ref(false)
 const loadingMore = ref(false)
+const loadMoreError = ref(false)
 const hasMore = ref(restored?.hasMore ?? false)
-const searchError = ref(false)
+const searchError = ref<'downloads.searchTimeout' | 'downloads.searchError' | null>(null)
 let nextIndex = restored?.nextIndex ?? 0
 let effectiveQuery = restored?.effectiveQuery ?? ''
 let searchSeq = 0
@@ -226,7 +237,8 @@ async function runSearch(q: string) {
     artists.value = []
     hasMore.value = false
     loadingMore.value = false
-    searchError.value = false
+    loadMoreError.value = false
+    searchError.value = null
     nextIndex = 0
     tracksEmptyStreak = 0
     tab.value = 'all'
@@ -234,13 +246,18 @@ async function runSearch(q: string) {
     if (!q) { searching.value = false; return }
     searching.value = true
     try {
-        let page = await search(q, 0, PAGE, exactMatch.value ?? undefined)
+        const deadline = performance.now() + SEARCH_TIMEOUT_MS
+        let page = await withDownloadTimeout(search(q, 0, PAGE, exactMatch.value ?? undefined), SEARCH_TIMEOUT_MS)
+        if (seq !== searchSeq) return
         let used = q
         if (isEmptyPage(page)) {
             const swapped = switchLayout(q)
-            if (swapped && swapped !== q) {
-                const alt = await search(swapped, 0, PAGE)
-                if (!isEmptyPage(alt)) { page = alt; used = swapped }
+            const remaining = deadline - performance.now()
+            if (swapped && swapped !== q && remaining > 500) {
+                // A failed layout suggestion does not invalidate a successful empty search.
+                const alt = await withDownloadTimeout(search(swapped, 0, PAGE), remaining)
+                    .catch(() => null)
+                if (alt && !isEmptyPage(alt)) { page = alt; used = swapped }
             }
         }
         if (seq !== searchSeq) return
@@ -252,31 +269,40 @@ async function runSearch(q: string) {
         hasMore.value = page.has_more
     } catch (e) {
         console.error('Ошибка поиска:', e)
-        if (seq === searchSeq) searchError.value = true
+        if (seq === searchSeq) {
+            searchError.value = e instanceof DOMException && e.name === 'TimeoutError'
+                ? 'downloads.searchTimeout' : 'downloads.searchError'
+        }
     } finally {
         if (seq === searchSeq) searching.value = false
     }
 }
 
+function retryMore() {
+    loadMoreError.value = false
+    void loadMore()
+}
+
 async function loadMore() {
-    if (loadingMore.value || searching.value || !hasMore.value || !hasQuery.value || linkMode.value) return
+    if (loadMoreError.value || loadingMore.value || searching.value || !hasMore.value || !hasQuery.value || linkMode.value) return
     const seq = searchSeq
     const prevNext = nextIndex
     const prevLen = tracks.value.length
     loadingMore.value = true
     try {
-        const page = await search(effectiveQuery, nextIndex, PAGE, exactMatch.value ?? undefined)
+        const page = await withDownloadTimeout(search(effectiveQuery, nextIndex, PAGE, exactMatch.value ?? undefined), SEARCH_TIMEOUT_MS)
         if (seq !== searchSeq) return
         tracks.value = dedupe(tracks.value, page.tracks)
         nextIndex = page.next_index
         hasMore.value = page.has_more && nextIndex > prevNext
         tracksEmptyStreak = tracks.value.length > prevLen ? 0 : tracksEmptyStreak + 1
     } catch (e) {
+        if (seq === searchSeq) loadMoreError.value = true
         console.error('Ошибка подгрузки:', e)
     } finally {
         if (seq === searchSeq) {
             loadingMore.value = false
-            if (hasMore.value && tracksEmptyStreak < 4 && tab.value === 'tracks') {
+            if (!loadMoreError.value && hasMore.value && tracksEmptyStreak < 4 && tab.value === 'tracks') {
                 await nextTick()
                 const el = pageEl.value
                 if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 400) void loadMore()
@@ -332,7 +358,10 @@ async function runLink(url: string) {
     }
 }
 
-const linkPending = computed(() => (link.value?.tracks ?? []).filter(t => !t.in_library && !itemFor(t)))
+const linkPending = computed(() => (link.value?.tracks ?? []).filter(t => {
+    const item = itemFor(t)
+    return !t.in_library && (!item || item.stage === 'error')
+}))
 const linkSingleTrack = computed(() => link.value?.tracks.length === 1 ? link.value.tracks[0] : null)
 const linkSingleItem = computed(() => linkSingleTrack.value ? itemFor(linkSingleTrack.value) : undefined)
 const linkSingleDone = computed(() => {
@@ -403,7 +432,7 @@ const tabs = computed(() => [
 ])
 function selectTab(k: Tab) {
     tab.value = k
-    pageEl.value?.scrollTo({ top: 0, behavior: 'smooth' })
+    pageEl.value?.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
 }
 
 const albumsLine = useScrollLine(168, 16)
@@ -411,11 +440,6 @@ watch([albums, tab], async () => {
     await nextTick()
     albumsLine.observe()
 })
-
-function openArtist(a: ExternalSearchArtist) {
-    remember()
-    router.push(`/downloads/artist/${a.id}`)
-}
 
 const bestQueued = computed(() => (best.value?.kind === 'track' ? itemFor(best.value.track) : undefined))
 const bestDone = computed(() => best.value?.kind === 'track' && (best.value.track.in_library || bestQueued.value?.stage === 'done'))
@@ -477,20 +501,6 @@ const hasQueue = computed(() => queue.value.length > 0)
 const pendingCount = computed(() => runningDownloads.value.length + queuedDownloads.value.length)
 const showBatchHeader = computed(() => pendingCount.value > 0 || failedCount.value > 0)
 
-/** Overall progress of the current batch (failed items left out). */
-const batch = computed(() => {
-    const list = queue.value.filter(i => i.stage !== 'error')
-    const done = list.filter(i => i.stage === 'done').length
-    const sum = list.reduce((acc, i) => acc + i.progress, 0)
-    const speed = queue.value.reduce((acc, i) => acc + (i.stage === 'downloading' && i.speed_bps ? i.speed_bps : 0), 0)
-    return {
-        done,
-        total: list.length,
-        pct: list.length ? Math.round((sum / list.length) * 100) : 0,
-        speed: speed > 0 ? formatSpeed(speed) : '',
-    }
-})
-
 const isIdleEmpty = computed(() => !setupNeeded.value && !hasQueue.value)
 
 async function onRetryAll() {
@@ -532,6 +542,7 @@ async function runUpdate() {
 }
 
 onBeforeRouteLeave((to) => {
+    if (queuePage && to.path === '/downloads') return
     if ((to.path.startsWith('/downloads/') || to.path.startsWith('/settings'))
         && (rawSearch.value.trim() || query.value)) {
         setSavedState({
@@ -547,7 +558,7 @@ onBeforeRouteLeave((to) => {
             hasMore: hasMore.value,
             link: link.value ? { ...link.value, tracks: [...link.value.tracks] } : null,
             scrollTop: pageEl.value?.scrollTop ?? 0,
-            wasSearching: searching.value || linkResolving.value,
+            wasSearching: searching.value || linkResolving.value || !!searchError.value || !!linkError.value,
         })
     } else {
         setSavedState(null)
@@ -555,7 +566,7 @@ onBeforeRouteLeave((to) => {
 })
 
 onMounted(async () => {
-    startHints()
+    if (!queuePage) startHints()
     const pick = (v: unknown) => (Array.isArray(v) ? v[0] : v) as string | undefined
     const q = pick(route.query.q) || ''
     const a = pick(route.query.dlArtist) || ''
@@ -576,15 +587,18 @@ onMounted(async () => {
             dockStuck.value = !!dockEl.value && pageEl.value.scrollTop > 0 && pageEl.value.scrollTop >= dockEl.value.offsetTop - 1
         }
     }
+    pageReady.value = true
     try { await refreshTools() } catch {}
     if (!locked.value && !restored?.query) {
         await nextTick()
-        searchInput.value?.focus()
+        searchInput.value?.focus({ preventScroll: true })
     }
     void checkUpdates()
 })
 
 onUnmounted(() => {
+    searchSeq++
+    linkSeq++
     if (debounceTimer) clearTimeout(debounceTimer)
     if (hintTimer) clearInterval(hintTimer)
     tracksObserver?.disconnect()
@@ -595,13 +609,28 @@ onUnmounted(() => {
 <template>
     <div class="dlPage" ref="pageEl" @scroll="onScroll">
         <header class="dlHeader">
-            <h1 class="dlTitle">{{ t('downloads.title') }}</h1>
+            <div class="downloadsTitleGroup">
+                <RouterLink v-if="queuePage" to="/downloads" class="headerIconBtn" :aria-label="t('downloads.discovery.back')"
+                    v-tooltip="t('downloads.discovery.back')">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6" /></svg>
+                </RouterLink>
+                <h1 class="dlTitle">{{ t(queuePage ? 'downloads.discovery.queue' : 'downloads.title') }}</h1>
+            </div>
             <div class="dlHeaderActions">
+                <RouterLink v-if="!queuePage" to="/downloads/queue" class="folderPill queueLink"
+                    :aria-label="t('downloads.discovery.queue')" v-tooltip="t('downloads.discovery.queue')">
+                    <DownloadIcon width="16" height="16" />
+                    <span class="folderPillName">{{ t('downloads.discovery.queue') }}</span>
+                    <span v-if="activeCount" class="queueProgress">{{ batch.pct }}%</span>
+                    <span v-if="failedCount" class="queueErrors" :aria-label="t('downloads.discovery.errors', { count: failedCount })">{{ failedCount }}</span>
+                </RouterLink>
                 <button
                     v-if="downloadsDir"
                     type="button"
                     class="folderPill"
                     v-tooltip="downloadsDir"
+                    :aria-label="t('downloads.folder.open')"
                     @click="openDownloadsFolder"
                 >
                     <FolderIcon width="16" height="16" />
@@ -619,7 +648,7 @@ onUnmounted(() => {
             </div>
         </header>
 
-        <div ref="dockEl" class="searchDock" :class="{ stuck: dockStuck }">
+        <div v-if="!queuePage" ref="dockEl" class="searchDock" :class="{ stuck: dockStuck }">
             <div class="searchBox" :class="{ link: typingLink, disabled: locked, filled: !!rawSearch }">
                 <span class="searchLead" @click="searchInput?.focus()">
                     <svg v-if="typingLink" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
@@ -652,7 +681,7 @@ onUnmounted(() => {
                     <span v-if="typingLink" class="modeTag">{{ t('downloads.linkTag') }}</span>
                 </Transition>
                 <span v-if="searching || linkResolving" class="searchSpinner"></span>
-                <button v-if="rawSearch && !locked" type="button" class="searchClear" @click="clearSearch">
+                <button v-if="rawSearch && !locked" type="button" class="searchClear" :aria-label="t('downloads.clearSearch')" @click="clearSearch">
                     <CloseIcon width="15" height="15" />
                 </button>
             </div>
@@ -666,6 +695,7 @@ onUnmounted(() => {
                     :class="{ active: tab === tb.key }"
                     :disabled="tb.key !== 'all' && tb.count == null"
                     role="tab"
+                    :aria-selected="tab === tb.key"
                     @click="selectTab(tb.key)"
                 >
                     <span>{{ tb.label }}</span>
@@ -711,7 +741,7 @@ onUnmounted(() => {
             </button>
         </section>
 
-        <template v-if="!hasQuery">
+        <template v-if="queuePage">
             <section v-if="hasQueue" class="block queueBlock">
                 <template v-if="showBatchHeader">
                     <div v-if="pendingCount > 0" class="batchTile">
@@ -796,9 +826,13 @@ onUnmounted(() => {
 
             <div v-if="isIdleEmpty" class="stateBox">
                 <div class="stateIcon"><DownloadIcon width="20" height="20" /></div>
-                <span class="stateText">{{ t('downloads.idleHintTitle') }}</span>
-                <span class="stateDesc">{{ t('downloads.idleHintDesc') }}</span>
+                <span class="stateText">{{ t('downloads.discovery.noJobs') }}</span>
+                <RouterLink to="/downloads" class="textBtn">{{ t('downloads.discovery.back') }}</RouterLink>
             </div>
+        </template>
+
+        <template v-else-if="!hasQuery">
+            <DownloadDiscovery v-if="pageReady && !locked" @redownload="confirmTrack = $event" />
         </template>
 
         <template v-else-if="linkMode">
@@ -809,6 +843,7 @@ onUnmounted(() => {
             <div v-else-if="linkError" class="stateBox">
                 <span class="stateText error">{{ t('downloads.link.errorTitle') }}</span>
                 <span class="stateDesc">{{ linkError }}</span>
+                <button type="button" class="primaryBtn small" @click="submitNow">{{ t('downloads.action.retry') }}</button>
             </div>
             <section v-else-if="link" class="block linkBlock">
                 <div class="linkCard" :style="linkStyle">
@@ -850,7 +885,7 @@ onUnmounted(() => {
         </template>
 
         <template v-else>
-            <div v-if="searching && !anyResults" class="skeleton">
+            <div v-if="searching && !anyResults" class="skeleton" role="status" :aria-label="t('downloads.searchLoading')">
                 <div class="skelBanner">
                     <span class="skelCover"></span>
                     <span class="skelLines"><i></i><i></i></span>
@@ -860,11 +895,12 @@ onUnmounted(() => {
                 </div>
             </div>
 
-            <div v-else-if="searchError" class="stateBox">
-                <span class="stateText error">{{ t('downloads.searchError') }}</span>
+            <div v-else-if="searchError" class="stateBox" role="alert">
+                <span class="stateText error">{{ t(searchError) }}</span>
+                <button type="button" class="primaryBtn small" @click="submitNow">{{ t('downloads.action.retry') }}</button>
             </div>
 
-            <div v-else-if="!searching && !anyResults" class="stateBox">
+            <div v-else-if="!searching && !anyResults" class="stateBox" role="status">
                 <div class="stateIcon"><SearchIcon width="18" height="18" /></div>
                 <span class="stateText">{{ t('downloads.emptyNothingTitle') }}</span>
                 <span class="stateDesc">{{ t('downloads.emptyNothingDesc') }}</span>
@@ -872,7 +908,8 @@ onUnmounted(() => {
 
             <div v-else-if="tab === 'all'" class="searchResults">
                 <template v-if="best">
-                    <div v-if="best.kind === 'artist'" class="bestTile" :style="bestStyle" @click="openArtist(best.artist)">
+                    <RouterLink v-if="best.kind === 'artist'" class="bestTile" :style="bestStyle"
+                        :to="downloadArtistRoute(best.artist)" @click="remember">
                         <div class="bestArt round"><CoverImage :src="best.artist.picture_url" :fallback="defaultCover" /></div>
                         <div class="bestText">
                             <div class="bestKicker">
@@ -884,9 +921,9 @@ onUnmounted(() => {
                         <span class="bestGo" aria-hidden="true">
                             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
                         </span>
-                    </div>
+                    </RouterLink>
 
-                    <div v-else class="bestTile" :style="bestStyle" @click="downloadBest">
+                    <div v-else class="bestTile trackResult" :style="bestStyle">
                         <div class="bestArt"><CoverImage :src="best.track.cover_url" :fallback="defaultTrackCover" /></div>
                         <div class="bestText">
                             <div class="bestKicker">
@@ -938,10 +975,10 @@ onUnmounted(() => {
                         </button>
                     </div>
                     <div class="artistRow">
-                        <div v-for="a in artists.slice(0, 8)" :key="a.id" class="artistCard" @click="openArtist(a)">
+                        <RouterLink v-for="a in artists.slice(0, 8)" :key="a.id" class="artistCard" :to="downloadArtistRoute(a)" @click="remember">
                             <div class="artistAvatar"><CoverImage :src="a.picture_url" :fallback="defaultCover" /></div>
                             <div class="artistName" v-truncate>{{ a.name }}</div>
-                        </div>
+                        </RouterLink>
                     </div>
                 </section>
 
@@ -954,8 +991,8 @@ onUnmounted(() => {
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
                             </button>
                             <div v-if="albumsLine.canPrev.value || albumsLine.canNext.value" class="lineControls">
-                                <button type="button" :disabled="!albumsLine.canPrev.value" @click="albumsLine.scrollByPage(-1)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
-                                <button type="button" :disabled="!albumsLine.canNext.value" @click="albumsLine.scrollByPage(1)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></button>
+                                <button type="button" :aria-label="t('downloads.discovery.prev')" :disabled="!albumsLine.canPrev.value" @click="albumsLine.scrollByPage(-1)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
+                                <button type="button" :aria-label="t('downloads.discovery.next')" :disabled="!albumsLine.canNext.value" @click="albumsLine.scrollByPage(1)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></button>
                             </div>
                         </div>
                     </div>
@@ -979,7 +1016,11 @@ onUnmounted(() => {
                 <div class="trackList">
                     <DownloadTrackRow v-for="tr in tracks" :key="trackKey(tr.artist, tr.title, tr.album)" :track="tr" @download="remember" @redownload="confirmTrack = $event" />
                 </div>
-                <div v-if="hasMore" ref="tracksSentinelEl" class="loadSentinel" aria-hidden="true"></div>
+                <div v-if="loadMoreError" class="loadMore retryMore" role="status">
+                    <span>{{ t('downloads.moreError') }}</span>
+                    <button type="button" class="actionPill" @click="retryMore">{{ t('downloads.action.retry') }}</button>
+                </div>
+                <div v-else-if="hasMore" ref="tracksSentinelEl" class="loadSentinel" aria-hidden="true"></div>
                 <div v-if="loadingMore" class="loadMore"><span class="btnSpinner light"></span></div>
             </section>
 
@@ -991,10 +1032,10 @@ onUnmounted(() => {
 
             <section v-else class="block compactTop">
                 <div class="cardGrid artists">
-                    <div v-for="a in artists" :key="a.id" class="artistCard" @click="openArtist(a)">
+                    <RouterLink v-for="a in artists" :key="a.id" class="artistCard" :to="downloadArtistRoute(a)" @click="remember">
                         <div class="artistAvatar"><CoverImage :src="a.picture_url" :fallback="defaultCover" /></div>
                         <div class="artistName" v-truncate>{{ a.name }}</div>
-                    </div>
+                    </RouterLink>
                 </div>
             </section>
         </template>
@@ -1022,6 +1063,7 @@ onUnmounted(() => {
 
 <style scoped>
 .dlPage {
+    container: downloads / inline-size;
     position: relative;
     width: 100%;
     height: 100%;
@@ -1051,6 +1093,14 @@ onUnmounted(() => {
     gap: 16px;
     min-height: 44px;
     flex-shrink: 0;
+}
+.downloadsTitleGroup { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dlHeader a, .stateBox a { text-decoration: none; }
+.queueLink { font-variant-numeric: tabular-nums; }
+.queueProgress { color: hsl(var(--accent-h), min(var(--accent-s), 70%), 78%); }
+.queueErrors {
+    color: hsl(2, 88%, 78%);
+    font-weight: 700;
 }
 .dlTitle {
     min-width: 0;
@@ -1188,7 +1238,7 @@ onUnmounted(() => {
     max-width: 100%;
     font-size: 14.5px;
     font-weight: 500;
-    color: hsla(0, 0%, 100%, 0.38);
+    color: hsla(0, 0%, 100%, 0.68);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1491,6 +1541,7 @@ onUnmounted(() => {
 }
 .batchTop {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
@@ -1498,6 +1549,7 @@ onUnmounted(() => {
 }
 .batchMeta {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     gap: 10px;
     min-width: 0;
@@ -1517,7 +1569,7 @@ onUnmounted(() => {
 }
 .batchSpeed {
     font-size: 13px;
-    color: hsla(0, 0%, 100%, 0.45);
+    color: hsla(0, 0%, 100%, 0.65);
 }
 .batchSpeed::before {
     content: "\00B7";
@@ -1655,6 +1707,7 @@ onUnmounted(() => {
 }
 .searchResults > .group:first-child { margin-top: 6px; }
 
+.bestTile, .artistCard { color: inherit; text-decoration: none; }
 .bestTile {
     --best-color: hsl(var(--accent-h), min(var(--accent-s), 55%), 52%);
     display: flex;
@@ -1666,7 +1719,8 @@ onUnmounted(() => {
     background-color: color-mix(in srgb, var(--best-color) 16%, var(--light-bg));
     transition: background-color var(--duration-hover) var(--ease-smooth);
 }
-.bestTile:hover {
+.bestTile.trackResult { cursor: default; }
+.bestTile:not(.trackResult):hover {
     background-color: color-mix(in srgb, var(--best-color) 22%, var(--light-bg));
 }
 .bestArt {
@@ -1731,7 +1785,6 @@ onUnmounted(() => {
     opacity: 0.6;
 }
 .bestMeta .dim {
-    color: hsla(0, 0%, 100%, 0.45);
     font-variant-numeric: tabular-nums;
     flex-shrink: 0;
 }
@@ -1831,9 +1884,10 @@ onUnmounted(() => {
     display: flex;
     gap: 16px;
     overflow-x: auto;
-    scroll-behavior: smooth;
+    scroll-snap-type: x mandatory;
     scrollbar-width: none;
 }
+.albumLine > * { scroll-snap-align: start; }
 .albumLine::-webkit-scrollbar { display: none; }
 .lineControls { display: flex; gap: 4px; }
 .lineControls button {
@@ -1887,6 +1941,8 @@ onUnmounted(() => {
     background-color: hsl(var(--accent-h), min(var(--accent-s), 45%), 19%);
     color: hsl(var(--accent-h), min(var(--accent-s), 70%), 74%);
 }
+.stateBox .primaryBtn { margin-top: 12px; }
+.retryMore { align-items: center; flex-wrap: wrap; gap: 12px; font-size: 13px; color: hsla(0, 0%, 100%, 0.75); }
 .stateText { font-size: 15px; font-weight: 600; color: hsla(0, 0%, 100%, 0.88); }
 .stateText.error { color: hsla(2, 80%, 74%, 0.95); }
 .stateDesc { max-width: 380px; font-size: 13px; line-height: 1.5; color: hsla(0, 0%, 100%, 0.45); }
@@ -1929,6 +1985,49 @@ onUnmounted(() => {
 }
 @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 
+@container downloads (max-width: 580px) {
+    .dlHeader { gap: 8px; }
+    .dlHeaderActions { flex-shrink: 0; }
+    .dlTitle { font-size: clamp(24px, 8cqi, 32px); }
+    .folderPill { width: 36px; padding: 0; justify-content: center; }
+    .folderPillName { display: none; }
+    .queueLink { width: auto; min-width: 36px; padding: 0 10px; }
+    .queueLink .queueProgress, .queueLink .queueErrors { font-size: 11px; }
+    .dlHeader:has(.queueProgress, .queueErrors) .dlTitle { font-size: 21px; }
+    .queueLink .queueErrors { position: absolute; top: -4px; right: 0; }
+    .queueLink { position: relative; }
+    .batchTile { padding: 14px; }
+    .batchTop { gap: 10px 6px; }
+    .batchMeta { flex: 1 1 calc(100% - 56px); gap: 4px 8px; }
+    .batchRight { display: contents; }
+    .batchPct { margin: 0; }
+    .batchTop .actionPill { flex: 1 0 auto; padding: 0 10px; }
+    .bestTile, .linkCard { flex-wrap: wrap; gap: 12px; padding: 14px; }
+    .bestArt, .linkCover { width: 60px; height: 60px; }
+    .bestName, .linkTitle { font-size: 18px; }
+    .bestTile .primaryBtn, .linkCard .primaryBtn { width: 100%; justify-content: center; }
+    .bestKicker span + span { display: none; }
+    .blockHead { flex-wrap: wrap; gap: 8px; }
+}
+@container downloads (max-width: 308px) {
+    .dlHeaderActions { gap: 2px; }
+    .queueLink .queueProgress { display: none; }
+    .dlTitle { font-size: 21px; }
+}
+@media (max-width: 540px) {
+    .dlPage { padding: 12px 18px 36px; }
+    .searchDock { top: -12px; margin-inline: -18px; padding-inline: 18px; }
+    .tabs { gap: 4px; }
+    .tab { padding: 0 9px; gap: 4px; font-size: 12px; }
+    .searchHintText { padding-right: 12px; font-size: 13px; }
+}
 .fade-enter-active, .fade-leave-active { transition: opacity var(--duration-hover) var(--ease-smooth); }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
+.dlPage :deep(button:focus-visible), .dlPage :deep(a:focus-visible) {
+    background-color: hsl(var(--accent-h), min(var(--accent-s), 45%), 32%);
+    color: white;
+}
+@media (prefers-reduced-motion: reduce) {
+    .dlPage :deep(*) { animation: none !important; transition: none !important; }
+}
 </style>

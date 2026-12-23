@@ -2,6 +2,8 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import DonateModal from '../components/DonateModal.vue';
+import PageTransition from '../components/PageTransition.vue';
+import { useNavSelection } from '../composables/useNavSelection';
 import SearchIcon from '../components/Icons/SearchIcon.vue';
 import HeartIcon from '../components/Icons/HeartIcon.vue';
 import CloseIcon from '../components/Icons/CloseIcon.vue';
@@ -12,6 +14,7 @@ import { useI18n } from '../composables/useI18n';
 const { t, translateText } = useI18n();
 const route = useRoute();
 const router = useRouter();
+useNavSelection('nav');
 
 const donateOpen = ref(false);
 const query = ref('');
@@ -63,7 +66,7 @@ function highlightPage(scroll: boolean, attempt = 0) {
         clearTimeout(highlightTimer);
         highlightTimer = null;
     }
-    const root = contentEl.value;
+    const root = contentEl.value?.querySelector<HTMLElement>('.settingsPage:not([inert])');
     clearHighlights();
     const q = norm(query.value);
     if (!root || q.length < 2) return;
@@ -128,7 +131,7 @@ function categoryTo(id: SettingsCategoryId) {
 
 <template>
     <div class="settingsLayout">
-        <aside class="settingsNav">
+        <aside ref="nav" class="settingsNav movingSelection">
             <div class="navTitle">Настройки</div>
             <label class="navSearch">
                 <SearchIcon width="15" height="15" />
@@ -165,9 +168,11 @@ function categoryTo(id: SettingsCategoryId) {
 
         <div ref="contentEl" class="settingsContent">
             <RouterView v-slot="{ Component, route: r }">
-                <Transition name="settings-tab" mode="out-in">
-                    <component :is="Component" :key="r.path" />
-                </Transition>
+                <PageTransition settings>
+                    <div class="settingsPage" :key="r.path">
+                        <component :is="Component" />
+                    </div>
+                </PageTransition>
             </RouterView>
         </div>
 
@@ -186,6 +191,8 @@ function categoryTo(id: SettingsCategoryId) {
 }
 
 .settingsNav {
+    --selection-radius: 11px;
+    --selection-color: hsla(0, 0%, 100%, 0.08);
     position: sticky;
     top: 0;
     flex: 0 0 220px;
@@ -290,7 +297,7 @@ function categoryTo(id: SettingsCategoryId) {
     color: #fff;
 }
 .navItem.router-link-active {
-    background-color: hsla(0, 0%, 100%, 0.08);
+    background-color: transparent;
     color: #fff;
 }
 .navItem.router-link-active svg {
@@ -323,21 +330,16 @@ function categoryTo(id: SettingsCategoryId) {
     margin-top: 14px;
 }
 .settingsContent {
+    position: relative;
+    overflow: clip;
     flex: 1;
     min-width: 0;
     align-self: stretch;
 }
 
-/* !important: tab pages carry their own `transition` on the same root. */
-.settings-tab-enter-active {
-    transition: opacity var(--duration-page) var(--ease-smooth), transform var(--duration-page) var(--ease-smooth) !important;
-}
-.settings-tab-leave-active {
-    transition: none !important;
-}
-.settings-tab-enter-from {
-    opacity: 0;
-    transform: translateY(6px);
+.settingsPage {
+    position: relative;
+    min-height: 100%;
 }
 
 @media (max-width: 768px), (pointer: coarse) and (max-width: 900px), (hover: none) and (max-width: 900px) {

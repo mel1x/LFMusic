@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRouter } from 'vue-router'
 
 import CoverImage from './CoverImage.vue'
 import DownloadIcon from './Icons/DownloadIcon.vue'
@@ -34,7 +33,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const router = useRouter()
 const { currentTrack, isPlaying, playTrack, togglePlayPause, formatTime } = usePlayer()
 const { itemFor, enqueue, cancel, retry, ytdlpMissing, stageText, formatSpeed } = useDownloads()
 
@@ -49,8 +47,6 @@ const inLibrary = computed(() => props.track.in_library || stage.value === 'done
 const playablePath = computed(() => (stage.value === 'done' && item.value?.file_path) ? item.value.file_path : null)
 const isCurrent = computed(() => !!playablePath.value && currentTrack.value?.file_path === playablePath.value)
 const isCurrentPlaying = computed(() => isCurrent.value && isPlaying.value)
-const rowInteractive = computed(() => !!playablePath.value || !!item.value || !ytdlpMissing.value)
-
 const progressPct = computed(() => Math.round(Math.min(1, Math.max(0, item.value?.progress ?? 0)) * 100))
 const speedText = computed(() => item.value?.stage === 'downloading' && item.value.speed_bps ? formatSpeed(item.value.speed_bps) : '')
 const errorMessage = computed(() => (item.value && failed.value) ? stageText(item.value) : '')
@@ -96,33 +92,13 @@ async function onDismiss() {
     }
 }
 
-function onRowClick() {
-    if (playablePath.value) {
-        onCoverPlay()
-        return
-    }
-    void onAction()
-}
-
-const artistClickable = computed(() => props.track.artist_id != null)
-const albumClickable = computed(() => props.showAlbum && !!props.track.album && props.track.album_id != null)
-function onArtistClick(e: MouseEvent) {
-    if (!artistClickable.value) return
-    e.stopPropagation()
-    router.push(`/downloads/artist/${props.track.artist_id}`)
-}
-function onAlbumClick(e: MouseEvent) {
-    if (!albumClickable.value) return
-    e.stopPropagation()
-    router.push(`/downloads/album/${props.track.album_id}`)
-}
 </script>
 
 <template>
     <div
         class="dlRow"
-        :class="{ running, failed, playable: !!playablePath, playing: isCurrent, paused: isCurrent && !isPlaying, clickable: rowInteractive }"
-        @click="onRowClick"
+        :class="{ running, failed, playable: !!playablePath, playing: isCurrent, paused: isCurrent && !isPlaying, clickable: !!playablePath }"
+        @click="onCoverPlay"
     >
         <div v-if="index != null" class="rowIndex">{{ index }}</div>
         <div v-else class="rowCoverWrap">
@@ -147,9 +123,16 @@ function onAlbumClick(e: MouseEvent) {
             <div v-truncate class="rowTitle">{{ track.title }}</div>
             <div class="rowMeta">
                 <span class="rowMetaText" v-truncate>
-                    <span v-if="track.artist" class="metaLink" :class="{ clickable: artistClickable }" @click="onArtistClick">{{ track.artist }}</span>
+                    <RouterLink v-if="track.artist && track.artist_id != null" class="metaLink clickable"
+                        :to="{ path: '/downloads/artist/' + track.artist_id, state: { artistName: track.artist } }"
+                        @click.stop>{{ track.artist }}</RouterLink>
+                    <span v-else-if="track.artist" class="metaLink">{{ track.artist }}</span>
                     <span v-if="failed" class="metaErr">{{ errorMessage }}</span>
-                    <span v-else-if="showAlbum && track.album" class="metaAlbum metaLink" :class="{ clickable: albumClickable }" @click="onAlbumClick">{{ track.album }}</span>
+                    <template v-else-if="showAlbum && track.album">
+                        <RouterLink v-if="track.album_id != null" class="metaAlbum metaLink clickable"
+                            :to="'/downloads/album/' + track.album_id" @click.stop>{{ track.album }}</RouterLink>
+                        <span v-else class="metaAlbum metaLink">{{ track.album }}</span>
+                    </template>
                 </span>
             </div>
         </div>
@@ -174,6 +157,7 @@ function onAlbumClick(e: MouseEvent) {
                 class="actionBtn"
                 :class="[stage ?? 'idle', { owned: inLibrary && !active && !failed }]"
                 :disabled="!item && ytdlpMissing"
+                :aria-label="buttonTooltip + ' ' + track.title"
                 v-tooltip:left="buttonTooltip"
                 @click.stop="onAction"
             >
@@ -187,6 +171,7 @@ function onAlbumClick(e: MouseEvent) {
                 type="button"
                 class="dismissBtn"
                 :class="{ visible: failed }"
+                :aria-label="t('downloads.action.remove')"
                 v-tooltip:left="t('downloads.action.remove')"
                 @click.stop="onDismiss"
             >
@@ -297,6 +282,7 @@ function onAlbumClick(e: MouseEvent) {
 .coverPlayBtn:active {
     transform: translate(-50%, -50%) scale(0.92);
 }
+.coverPlayBtn:focus-visible,
 .dlRow.playable:hover .coverPlayBtn,
 .dlRow.playing.paused .coverPlayBtn {
     opacity: 1;
@@ -338,15 +324,17 @@ function onAlbumClick(e: MouseEvent) {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    color: hsla(0, 0%, 100%, 0.45);
+    color: hsla(0, 0%, 100%, 0.62);
 }
+.metaLink:has(+ .metaAlbum) { display: inline-block; min-width: 28px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
 .metaLink + .metaAlbum::before,
 .metaLink + .metaErr::before {
     content: "\00B7";
     margin: 0 5px;
     opacity: 0.6;
 }
-.metaLink.clickable { cursor: pointer; transition: color var(--duration-hover) var(--ease-smooth); }
+.metaLink.clickable { color: inherit; text-decoration: none; cursor: pointer; transition: color var(--duration-hover) var(--ease-smooth); }
+.metaLink:focus-visible { text-decoration: underline; color: white; }
 .metaLink.clickable:hover { color: hsla(0, 0%, 100%, 0.9); }
 .metaErr {
     color: hsla(2, 80%, 74%, 0.95);
@@ -370,7 +358,7 @@ function onAlbumClick(e: MouseEvent) {
     line-height: 1.1;
 }
 .progDim {
-    color: hsla(0, 0%, 100%, 0.45);
+    color: hsla(0, 0%, 100%, 0.62);
     white-space: nowrap;
 }
 .progPct {
@@ -402,7 +390,7 @@ function onAlbumClick(e: MouseEvent) {
 .rowQueued {
     flex-shrink: 0;
     font-size: 12px;
-    color: hsla(0, 0%, 100%, 0.38);
+    color: hsla(0, 0%, 100%, 0.65);
     user-select: none;
 }
 
@@ -412,7 +400,7 @@ function onAlbumClick(e: MouseEvent) {
     text-align: right;
     font-size: 12px;
     font-variant-numeric: tabular-nums;
-    color: hsla(0, 0%, 100%, 0.45);
+    color: hsla(0, 0%, 100%, 0.62);
     user-select: none;
 }
 
@@ -462,7 +450,7 @@ function onAlbumClick(e: MouseEvent) {
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    color: hsla(0, 0%, 100%, 0.45);
+    color: hsla(0, 0%, 100%, 0.62);
     background-color: transparent;
     opacity: 0;
     transition: opacity var(--duration-hover) var(--ease-smooth), background-color var(--duration-hover) var(--ease-smooth), color var(--duration-hover) var(--ease-smooth), transform 80ms var(--ease-smooth);
@@ -471,6 +459,7 @@ function onAlbumClick(e: MouseEvent) {
     opacity: 1;
     color: hsla(0, 0%, 100%, 0.55);
 }
+.dismissBtn:focus-visible,
 .dlRow:hover .dismissBtn {
     opacity: 1;
 }

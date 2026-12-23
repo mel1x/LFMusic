@@ -1,10 +1,11 @@
 <script lang="ts">
-export const TRACK_ROW_HEIGHT = 52
+export const TRACK_ROW_HEIGHT = 58
 const rowStyle = { height: TRACK_ROW_HEIGHT + 'px' }
 </script>
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { useI18n } from '../composables/useI18n'
 import type { TrackMetadata } from '../composables/usePlayer'
 import { usePlayer } from '../composables/usePlayer'
 import { usePlaylists } from '../composables/usePlaylists'
@@ -38,6 +39,7 @@ const emit = defineEmits<{
     (e: 'openMenu', event: MouseEvent): void
 }>()
 
+const { t } = useI18n()
 const { formatTime } = usePlayer()
 
 const { isFavorite, toggleFavorite, ensureFavoritesLoaded } = usePlaylists()
@@ -62,33 +64,41 @@ function displayName(track: TrackMetadata): string {
         @click="emit('rowClick', $event)"
     >
         <span v-if="rank != null" class="trackRank">{{ rank }}</span>
-        <div class="trackCover" @click.stop="emit('coverClick')">
+        <button type="button" class="trackCover"
+            :aria-label="t(active && !activePaused ? 'player.pause' : 'player.play') + ' ' + displayName(track)"
+            @click.stop="emit('coverClick')">
             <img
                 :src="track.cover_art || defaultTrackCover"
                 alt=""
                 draggable="false"
                 class="trackCoverImg"
             />
-            <span v-if="active && !activePaused" class="playingAnim"></span>
+            <span v-if="active && !activePaused" class="playingAnim" aria-hidden="true"><i></i><i></i><i></i></span>
             <span class="hoverIcon">
                 <PauseIcon v-if="active && !activePaused" width="12" height="12" />
                 <PlayIcon v-else width="12" height="12" style="margin: 0; padding: 0;" />
             </span>
-        </div>
+        </button>
         <div class="trackInfo">
             <div v-truncate class="trackName">{{ displayName(track) }}</div>
             <div class="trackArtist"><TrackArtists :artist="track.artist" /></div>
         </div>
         <button
-            class="trackFavBtn"
+            type="button" class="trackFavBtn"
+            :aria-pressed="isFav"
+            :aria-label="t('trackMenu.like') + ' ' + displayName(track)"
             :class="{ liked: isFav }"
             @click.stop="onToggleFav"
             @mousedown.stop
         >
-            <HeartIcon width="15" height="15" />
+            <HeartIcon width="17" height="17" />
         </button>
         <div class="trackTime" :class="{ hidden: menuOpen }">{{ track.duration_secs ? formatTime(track.duration_secs) : '' }}</div>
-        <div class="hoverOptionsBtn" :class="{ menuOpen }" @mousedown.stop="emit('openMenu', $event)" @click.stop><MoreIcon width="26" height="26" /></div>
+        <button type="button" class="hoverOptionsBtn" :class="{ menuOpen }"
+            :aria-expanded="menuOpen" :aria-label="t('player.menu') + ' ' + displayName(track)"
+            @mousedown.stop="emit('openMenu', $event)" @click.stop="!$event.detail && emit('openMenu', $event)">
+            <MoreIcon width="22" height="22" />
+        </button>
     </div>
 </template>
 
@@ -99,17 +109,22 @@ function displayName(track: TrackMetadata): string {
     display: flex;
     flex-direction: row;
     align-items: center;
-    gap: 8px;
-    padding: 0 16px 0 8px;
-    border-radius: 9px;
+    gap: 12px;
+    padding: 0 16px 0 10px;
+    border-radius: 12px;
     background-color: hsla(0, 0%, 100%, 0);
-    transition: .31s var(--ease-smooth-in-out);
+    transition: background-color var(--duration-hover) var(--ease-smooth);
     box-sizing: border-box;
     overflow: hidden;
 
     &:hover {
-        background-color: hsla(0, 0%, 100%, 0.03);
+        background-color: hsla(0, 0%, 100%, 0.055);
     }
+}
+.trackElem:focus-within { background-color: hsla(0, 0%, 100%, 0.055); }
+.trackElem button:focus-visible {
+    background-color: hsl(var(--accent-h), min(var(--accent-s), 45%), 34%);
+    color: white;
 }
 .trackElem :deep(.ripple) {
     position: absolute;
@@ -127,10 +142,12 @@ function displayName(track: TrackMetadata): string {
 }
 .trackCover {
     position: relative;
-    width: 38px;
-    height: 38px;
+    width: 42px;
+    height: 42px;
+    padding: 0;
+    cursor: pointer;
     background-color: #202020;
-    border-radius: 5px;
+    border-radius: 9px;
     overflow: hidden;
     flex-shrink: 0;
 }
@@ -140,7 +157,7 @@ function displayName(track: TrackMetadata): string {
     height: 100%;
     object-fit: cover;
     display: block;
-    transition: opacity .31s var(--ease-smooth);
+    transition: opacity var(--duration-hover) var(--ease-smooth);
 }
 .trackElem:hover .trackCoverImg,
 .trackElem.activePaused .trackCoverImg {
@@ -155,15 +172,16 @@ function displayName(track: TrackMetadata): string {
     margin: auto;
     display: grid;
     place-items: center;
-    width: 20px;
-    height: 20px;
+    width: 24px;
+    height: 24px;
     opacity: 0;
     border-radius: 50%;
     color: #242424;
     background-color: hsla(0, 0%, 100%, 1.0);
-    transition: .31s var(--ease-smooth);
+    transition: opacity var(--duration-hover) var(--ease-smooth);
     z-index: 3;
 }
+.trackCover:focus-visible .hoverIcon,
 .trackElem:hover .hoverIcon,
 .trackElem.activePaused .hoverIcon {
     opacity: 1;
@@ -171,12 +189,17 @@ function displayName(track: TrackMetadata): string {
 .hoverOptionsBtn {
     position: absolute;
     top: 50%;
-    right: 12px;
-    padding: 6px;
+    right: 14px;
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: transparent;
     transform: translateY(-50%);
     cursor: pointer;
     color: hsla(0, 0%, 100%, 0.45);
-    transition: .31s var(--ease-smooth);
+    transition: opacity var(--duration-hover), color var(--duration-hover);
 
     opacity: 0;
 
@@ -185,6 +208,7 @@ function displayName(track: TrackMetadata): string {
     }
 }
 .trackElem:hover .hoverOptionsBtn,
+.hoverOptionsBtn:focus-visible,
 .hoverOptionsBtn.menuOpen {
     opacity: 1;
 }
@@ -193,17 +217,19 @@ function displayName(track: TrackMetadata): string {
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 4px;
-    margin-right: 4px;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
     background: none;
     border: none;
     cursor: pointer;
-    color: hsla(0, 0%, 100%, 0.35);
+    color: hsla(0, 0%, 100%, 0.54);
     transition: color var(--duration-hover) var(--ease-smooth);
     z-index: 3;
 }
 .trackFavBtn:hover {
-    color: hsla(0, 0%, 100%, 0.85);
+    background: hsla(0, 0%, 100%, 0.075);
+    color: white;
 }
 .trackFavBtn.liked {
     color: hsla(0, 0%, 100%, 0.95);
@@ -217,48 +243,51 @@ function displayName(track: TrackMetadata): string {
 .trackInfo {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
     flex: 1;
     min-width: 0;
 }
 .trackName {
     user-select: none;
     font-size: 14px;
-    font-weight: 500;
-    color: hsla(0, 0%, 100%, 0.9);
+    font-weight: 600;
+    color: hsla(0, 0%, 100%, 0.95);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 .trackElem.active .trackName {
-    color: hsla(0, 0%, 100%, 1);
+    color: hsl(var(--accent-h), min(var(--accent-s), 65%), 78%);
 }
 .trackArtist {
     user-select: none;
     font-size: 13px;
     font-weight: 400;
-    color: hsla(0, 0%, 100%, 0.4);
+    color: hsla(0, 0%, 100%, 0.64);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     transition: var(--duration-hover) var(--ease-smooth);
 
     &:hover {
-        color: hsla(0, 0%, 100%, 0.6);
+        color: hsla(0, 0%, 100%, 0.8);
     }
 }
 .trackTime {
+    width: 44px;
+    text-align: right;
     margin-left: auto;
     user-select: none;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
     font-variant-numeric: tabular-nums;
-    color: hsla(0, 0%, 100%, 0.45);
+    color: hsla(0, 0%, 100%, 0.64);
     transition: var(--duration-hover) var(--ease-smooth);
     flex-shrink: 0;
 
     opacity: 1;
 }
+.trackElem:has(.hoverOptionsBtn:focus-visible) .trackTime,
 .trackElem:hover .trackTime {
     opacity: 0;
 }
@@ -269,54 +298,36 @@ function displayName(track: TrackMetadata): string {
     user-select: none;
     font-size: 14px;
     font-variant-numeric: tabular-nums;
-    color: hsla(0, 0%, 100%, 0.42);
+    color: hsla(0, 0%, 100%, 0.6);
 }
 .trackElem.active .trackRank {
     color: hsl(var(--accent-h), min(var(--accent-s), 70%), 68%);
 }
-.trackElem.large {
-    padding: 0 16px;
-    gap: 12px;
-    border-radius: 12px;
-    transition: background-color var(--duration-hover) var(--ease-smooth);
-}
-.trackElem.large:hover {
-    background-color: hsla(0, 0%, 100%, 0.05);
-}
-.trackElem.large .trackCover {
-    border-radius: 6px;
-}
-.trackElem.large .trackName {
-    font-size: 14px;
-    color: hsla(0, 0%, 100%, 0.94);
-}
-.trackElem.large .trackArtist,
-.trackElem.large .trackTime {
-    font-size: 12px;
-}
-.trackElem.large .trackTime {
-    width: 44px;
-    text-align: right;
-    font-weight: 400;
-}
+.trackElem.large { padding: 0 16px; }
 :global(body.lfmusic-phone .trackRank) {
     display: none;
 }
 .playingAnim {
     position: absolute;
     inset: 0;
-    margin: auto;
-    width: 16px;
-    height: 16px;
-    background: #fff;
-    border-radius: 50%;
-    transform-origin: center;
-    animation: pulse 0.8s infinite var(--ease-smooth-in-out);
-    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
 }
-
-@keyframes pulse {
-    0%, 100% { transform: scale(0.6); }
-    50% { transform: scale(1); }
+.playingAnim i {
+    width: 3px;
+    height: 16px;
+    border-radius: 2px;
+    background: white;
+    animation: meter 620ms ease-in-out infinite alternate;
+}
+.playingAnim i:nth-child(2) { height: 21px; animation-delay: -480ms; }
+.playingAnim i:last-child { height: 13px; animation-delay: -230ms; }
+@keyframes meter { from { transform: scaleY(0.36); } to { transform: scaleY(1); } }
+@media (prefers-reduced-motion: reduce) {
+    .playingAnim i { animation: none; }
+    .trackElem :deep(.ripple) { display: none; }
+    .trackElem, .trackElem * { transition: none; }
 }
 </style>

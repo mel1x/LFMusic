@@ -529,6 +529,11 @@ pub fn classify(stderr: &str) -> JobError {
         "cookies file",
     ]) {
         ErrorKind::Cookies
+    } else if has(&["http error 429", "too many requests", "rate-limit", "rate limit"]) {
+        ErrorKind::RateLimited
+    } else if has(&["unable to download video data: http error 403"]) {
+        // A single media URL can be unavailable even with a current extractor.
+        ErrorKind::Unavailable
     } else if has(&[
         "unable to extract",
         "nsig extraction failed",
@@ -538,8 +543,6 @@ pub fn classify(stderr: &str) -> JobError {
         "confirm you are on the latest version",
     ]) {
         ErrorKind::Outdated
-    } else if has(&["http error 429", "too many requests", "rate-limit", "rate limit"]) {
-        ErrorKind::RateLimited
     } else if has(&[
         "your age",
         "age-restricted",
@@ -615,6 +618,12 @@ mod tests {
             k("ERROR: Could not find firefox cookies database in C:\\..."),
             ErrorKind::Cookies
         );
+        let warning = "WARNING: nsig extraction failed\n";
+        assert_eq!(
+            k(&format!("{warning}ERROR: unable to download video data: HTTP Error 403: Forbidden")),
+            ErrorKind::Unavailable
+        );
+        assert_eq!(k(&format!("{warning}ERROR: HTTP Error 429")), ErrorKind::RateLimited);
         assert_eq!(k("ERROR: something odd"), ErrorKind::Unknown);
     }
 

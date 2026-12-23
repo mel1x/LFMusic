@@ -28,7 +28,7 @@ const RECENT_LIMIT = 200
 const ERROR_LIMIT = 200
 const ARGS_LIMIT = 300
 
-export const devStartedAt = Date.now()
+export const devStartedAt = import.meta.env.DEV ? Date.now() : 0
 export const devCalls: DevCall[] = []
 export const devStats = new Map<string, DevCommandStat>()
 export const devErrors: DevError[] = []

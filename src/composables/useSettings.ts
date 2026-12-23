@@ -29,6 +29,7 @@ export const settingItems = [
     { key: 'external_artist_avatars',  label: 'Получать аватарки исполнителей',             default: false, description: 'Подставляет аватарки исполнителей из внешних открытых источников',                              warning: 'Требует подключения к интернету' },
     { key: 'holiday_events',           label: 'Праздничное оформление',                     default: true,  description: 'В праздники добавляет тематический фон, плашку в шапке и снег на Новый год',               warning: '' },
     { key: 'show_downloads_page',      label: 'Страница «Скачивание» в меню',               default: false,  description: 'Показывать раздел «Скачивание» в боковом меню (только на ПК)',                                  warning: '' },
+    { key: 'download_discovery',       label: 'Новинки и рекомендации в разделе скачивания', default: true, description: 'При открытии раздела LFMusic ищет любимых исполнителей по имени в Deezer. История прослушиваний остается на устройстве.', warning: 'Требует подключения к интернету' },
     { key: 'auto_update_check',        label: 'Проверять обновления при запуске',           default: true,  description: '',            warning: '' },
     { key: 'dev_mode',                label: 'Режим разработчика',                         default: false, description: 'Добавляет справа снизу кнопку панели разработчика: вызовы бэкенда, ошибки, метрики',           warning: 'Применяется после перезапуска приложения' },
 ] as const
@@ -98,8 +99,10 @@ export function useSettings() {
         const hasRemoved = Object.keys(saved).some(k => !knownKeys.includes(k))
 
         settings.value = next
-        devModeActive.value = next.dev_mode
-        if (!next.dev_mode) stopDevCapture()
+        if (import.meta.env.DEV) {
+            devModeActive.value = next.dev_mode
+            if (!next.dev_mode) stopDevCapture()
+        }
         initialized = true
 
         if (hasNew || hasRemoved) await save()

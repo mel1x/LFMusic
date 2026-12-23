@@ -53,10 +53,13 @@ pub struct PlaylistInfo {
     pub first_file_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct TopArtist {
     pub name: String,
     pub listen_count: i64,
+    pub full_listen_count: i64,
+    pub skip_count: i64,
+    pub early_skip_count: i64,
     pub total_listened_secs: f64,
     pub track_count: usize,
 }
@@ -2572,7 +2575,10 @@ impl MusicLibrary {
         let sql = "SELECT COALESCE(o.artist, t.artist) AS artist_name,
                           SUM(s.listen_count) AS total_listens,
                           SUM(s.total_listened_secs) AS total_secs,
-                          COUNT(t.file_path) AS tracks_cnt
+                          COUNT(t.file_path) AS tracks_cnt,
+                          SUM(s.full_listen_count),
+                          SUM(s.skip_count),
+                          SUM(s.early_skip_count)
                    FROM tracks t
                    JOIN track_statistics s ON s.file_path = t.file_path
                    LEFT JOIN track_overrides o ON o.file_path = t.file_path
@@ -2583,12 +2589,15 @@ impl MusicLibrary {
             Err(_) => return Vec::new(),
         };
         let rows = match stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, f64>(2)?,
-                row.get::<_, i64>(3)? as usize,
-            ))
+            Ok(TopArtist {
+                name: row.get(0)?,
+                listen_count: row.get(1)?,
+                total_listened_secs: row.get(2)?,
+                track_count: row.get::<_, i64>(3)? as usize,
+                full_listen_count: row.get(4)?,
+                skip_count: row.get(5)?,
+                early_skip_count: row.get(6)?,
+            })
         }) {
             Ok(r) => r,
             Err(_) => return Vec::new(),
@@ -2596,23 +2605,22 @@ impl MusicLibrary {
 
         struct Agg {
             variants: HashMap<String, usize>,
-            listen_count: i64,
-            total_listened_secs: f64,
-            track_count: usize,
+            totals: TopArtist,
         }
         let mut map: HashMap<String, Agg> = HashMap::new();
-        for (full, listens, secs, tracks) in rows.flatten() {
-            for name in split_artists(&full, separators) {
+        for row in rows.flatten() {
+            for name in split_artists(&row.name, separators) {
                 let entry = map.entry(name.to_lowercase()).or_insert_with(|| Agg {
                     variants: HashMap::new(),
-                    listen_count: 0,
-                    total_listened_secs: 0.0,
-                    track_count: 0,
+                    totals: TopArtist::default(),
                 });
-                *entry.variants.entry(name).or_insert(0) += tracks;
-                entry.listen_count += listens;
-                entry.total_listened_secs += secs;
-                entry.track_count += tracks;
+                *entry.variants.entry(name).or_insert(0) += row.track_count;
+                entry.totals.listen_count += row.listen_count;
+                entry.totals.full_listen_count += row.full_listen_count;
+                entry.totals.skip_count += row.skip_count;
+                entry.totals.early_skip_count += row.early_skip_count;
+                entry.totals.total_listened_secs += row.total_listened_secs;
+                entry.totals.track_count += row.track_count;
             }
         }
 
@@ -2625,12 +2633,7 @@ impl MusicLibrary {
                     .max_by(|x, y| x.1.cmp(y.1).then(y.0.cmp(x.0)))
                     .map(|(n, _)| n.clone())
                     .unwrap_or_default();
-                TopArtist {
-                    name,
-                    listen_count: a.listen_count,
-                    total_listened_secs: a.total_listened_secs,
-                    track_count: a.track_count,
-                }
+                TopArtist { name, ..a.totals }
             })
             .collect();
         result.sort_by(|a, b| {
@@ -4915,6 +4918,9 @@ mod tests {
                 .add_track_statistics_delta(TrackStatisticsDelta {
                     file_path: path.to_string(),
                     listen_count_delta: n,
+                    full_listen_count_delta: n - 1,
+                    skip_count_delta: 2,
+                    early_skip_count_delta: 1,
                     ..Default::default()
                 })
                 .unwrap();
@@ -4925,6 +4931,12 @@ mod tests {
         assert_eq!(names, vec!["maryy", "frommee"]);
         assert_eq!(top[0].listen_count, 7);
         assert_eq!(top[1].listen_count, 5);
+        assert_eq!(top[0].full_listen_count, 5);
+        assert_eq!(top[0].skip_count, 4);
+        assert_eq!(top[0].early_skip_count, 2);
+        assert_eq!(top[1].full_listen_count, 4);
+        assert_eq!(top[1].skip_count, 2);
+        assert_eq!(top[1].early_skip_count, 1);
 
         drop(library);
         let _ = fs::remove_dir_all(dir);

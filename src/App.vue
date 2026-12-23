@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watchEffect } from 'vue';
+import { defineAsyncComponent, ref, onMounted, onUnmounted, watchEffect } from 'vue';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 
@@ -17,7 +17,7 @@ import HolidayPattern from './components/HolidayPattern.vue';
 import HolidaySnow from './components/HolidaySnow.vue';
 import HolidayModal from './components/HolidayModal.vue';
 import YearRecap from './components/recap/YearRecap.vue';
-import DevPanel from './components/DevPanel.vue';
+
 
 import { useSettings } from './composables/useSettings';
 import { usePlayer } from './composables/usePlayer';
@@ -37,6 +37,9 @@ import splashVideoMp4 from './assets/splash_screen_dark.mp4';
 import { usePlayableUrl } from './utils/mediaUrl';
 
 const win = getCurrentWindow();
+const DevPanel = import.meta.env.DEV
+  ? defineAsyncComponent(() => import('./components/DevPanel.vue'))
+  : null;
 const { settings, load, devModeActive } = useSettings();
 const { check: checkForUpdate } = useUpdater();
 const { language } = useI18n();
@@ -162,7 +165,7 @@ watchEffect(() => {
   <HolidayModal />
   <YearRecap />
   <HolidaySnow v-if="activeHoliday === 'new_year' && !showSplash" />
-  <DevPanel v-if="devModeActive" />
+  <DevPanel v-if="DevPanel && devModeActive" />
 </template>
 
 <style>
@@ -278,7 +281,7 @@ html {
   --icon-ease: cubic-bezier(.34, 1.56, .64, 1);
   --ease-sheet: cubic-bezier(.32, .72, 0, 1);
   --duration-hover: .2s;
-  --duration-page: .32s;
+  --duration-page: .25s;
   --duration-modal: .26s;
   --duration-theme: .3s;
 
@@ -292,6 +295,29 @@ html {
     --safe-right: max(env(safe-area-inset-right, 0px), var(--android-safe-right));
     --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom));
     --safe-left: max(env(safe-area-inset-left, 0px), var(--android-safe-left));
+  }
+}
+.movingSelection {
+  isolation: isolate;
+}
+.movingSelection::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  top: 0;
+  left: 0;
+  width: var(--selection-w, 0px);
+  height: var(--selection-h, 0px);
+  border-radius: var(--selection-radius);
+  background-color: var(--selection-color);
+  transform: translate(var(--selection-x, 0px), var(--selection-y, 0px));
+  opacity: 0;
+}
+.movingSelection[data-selected]::before { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .movingSelection::before {
+    transition: opacity .12s, transform var(--duration-page) var(--ease-smooth);
   }
 }
 html::selection {

@@ -2,6 +2,8 @@
 import { computed, ref, watch, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import ViewFrame from './ViewFrame.vue';
+import PageTransition from './PageTransition.vue';
+import { useNavSelection } from '../composables/useNavSelection';
 import SearchIcon from './Icons/SearchIcon.vue';
 import CatalogIcon from './Icons/CatalogIcon.vue';
 import DownloadIcon from './Icons/DownloadIcon.vue';
@@ -15,6 +17,7 @@ import FavoritesCover from './FavoritesCover.vue';
 import defaultPlaylistCover from '../assets/playlistCover.webp';
 import defaultTrackCover from '../assets/trackCover.webp';
 import catalogCover from '../assets/cover.webp';
+import { useI18n } from '../composables/useI18n';
 import { usePins, type ResolvedPin } from '../composables/usePins';
 import { usePlaylists } from '../composables/usePlaylists';
 import { usePlayer } from '../composables/usePlayer';
@@ -23,11 +26,13 @@ import { useCustomCovers } from '../composables/useCustomCovers';
 import { useExternalSources } from '../composables/useExternalSources';
 import { tracksCountText } from '../utils/format';
 
+const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
+useNavSelection('navList');
+const pageKey = (path: string) => path.startsWith('/settings') ? '/settings' : path;
 const isCollectionsActive = computed(() => route.path.startsWith('/playlist') || route.path.startsWith('/album') || route.path.startsWith('/collections'));
 const isSettingsActive = computed(() => route.path.startsWith('/settings'));
-const pageKey = (path: string) => path.startsWith('/settings') ? '/settings' : path;
 
 const { resolvedPins, unpin, movePinToTop, loadPins } = usePins();
 const { favoritesPlaylist } = usePlaylists();
@@ -113,8 +118,8 @@ watch(resolvedPins, () => requestPinCovers());
   <div class="mainWrapper">
     <div class="asideSpacer"></div>
     <aside class="navAside" :style="{ '--mainblock-aside-bottom': asideBottom }">
-      <nav class="navList">
-        <RouterLink to="/downloads" class="navLink downloadsLink" :class="{ downloadsHidden: !settings.show_downloads_page }"><DownloadIcon width="24" height="24" stroke-width="2" /><span>Скачивание</span></RouterLink>
+      <nav ref="navList" class="navList movingSelection">
+        <RouterLink to="/downloads" class="navLink downloadsLink" :class="{ downloadsHidden: !settings.show_downloads_page, 'router-link-active': route.path.startsWith('/downloads/') }"><DownloadIcon width="24" height="24" stroke-width="2" /><span>{{ t('downloads.title') }}</span></RouterLink>
         <RouterLink to="/search" class="navLink searchLink"><SearchIcon width="24" height="24" stroke-width="2" /><span>Поиск</span></RouterLink>
         <RouterLink to="/" class="navLink"><HomeIcon width="24" height="24" stroke-width="2" /><span>Рекомендации</span></RouterLink>
         <RouterLink to="/collections" class="navLink" :class="{ 'router-link-active': isCollectionsActive }"><CollectionIcon width="24" height="24" stroke-width="2" /><span>Коллекция</span></RouterLink>
@@ -123,12 +128,15 @@ watch(resolvedPins, () => requestPinCovers());
       </nav>
 
       <div class="pinsBlock" v-if="resolvedPins.length > 0">
-        <div class="pinsDivider"></div>
+        <h2 class="pinsHeading">{{ t('navigation.pinned') }}</h2>
         <div class="pinsList">
           <div
             v-for="p in resolvedPins"
             :key="p.kind + ':' + p.key"
             class="pinItem"
+            tabindex="0"
+            role="link"
+            @keydown.enter.self="openPin(p)"
             :class="{ active: isPinActive(p), menuOpen: pinMenu?.pin.kind === p.kind && pinMenu?.pin.key === p.key }"
             @click="openPin(p)"
           >
@@ -148,7 +156,8 @@ watch(resolvedPins, () => requestPinCovers());
               class="pinMoreBtn"
               :class="{ menuOpen: pinMenu?.pin.kind === p.kind && pinMenu?.pin.key === p.key }"
               @mousedown.stop="openPinMenu($event, p)"
-              @click.stop
+              @click.stop="!$event.detail && openPinMenu($event, p)"
+              aria-label="Меню"
               v-tooltip="'Меню'"
             >
               <MoreIcon width="18" height="18" />
@@ -158,13 +167,13 @@ watch(resolvedPins, () => requestPinCovers());
       </div>
     </aside>
     <div class="frameWrapper">
-      <ViewFrame>
-        <RouterView v-slot="{ Component, route }">
-          <Transition name="fade" mode="out-in">
-            <component :is="Component" :key="pageKey(route.fullPath)" />
-          </Transition>
-        </RouterView>
-      </ViewFrame>
+      <RouterView v-slot="{ Component, route }">
+        <PageTransition>
+          <ViewFrame :key="pageKey(route.fullPath)">
+            <component :is="Component" />
+          </ViewFrame>
+        </PageTransition>
+      </RouterView>
     </div>
     <PlaylistContextMenu
       v-if="pinMenu"
@@ -185,18 +194,6 @@ watch(resolvedPins, () => requestPinCovers());
 </template>
 
 <style scoped>
-.fade-enter-active {
-  transition: opacity var(--duration-page) var(--ease-smooth);
-}
-
-.fade-enter-from {
-  opacity: 0;
-}
-
-.fade-leave-active {
-  transition: none !important;
-}
-
 .mainWrapper {
   display: flex;
   flex-direction: row;
@@ -223,6 +220,9 @@ watch(resolvedPins, () => requestPinCovers());
   transition: bottom var(--duration-hover) var(--ease-smooth);
 }
 .navList {
+  position: relative;
+  --selection-radius: 12px;
+  --selection-color: hsla(var(--accent-h), min(var(--accent-s), 58%), 74%, .13);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -234,7 +234,7 @@ watch(resolvedPins, () => requestPinCovers());
   flex-direction: row;
   align-items: center;
   gap: 14px;
-  color: hsla(0, 0%, 100%, 0.55);
+  color: hsla(0, 0%, 100%, 0.65);
   width: 100%;
   font-weight: 600;
   padding: 10px 12px;
@@ -244,7 +244,7 @@ watch(resolvedPins, () => requestPinCovers());
 
   transition: color var(--duration-hover) var(--ease-smooth), background-color var(--duration-hover) var(--ease-smooth);
 
-  &:hover {
+  &:hover, &:focus-visible {
     color: hsla(0, 0%, 100%, 0.95);
     background-color: hsla(0, 0%, 100%, 0.04);
   }
@@ -261,7 +261,7 @@ watch(resolvedPins, () => requestPinCovers());
 }
 .navLink.router-link-active {
   color: hsla(0, 0%, 100%, 0.98);
-  background-color: hsla(0, 0%, 100%, 0.075);
+  background-color: transparent;
 }
 .navLink.router-link-active svg {
   color: hsl(var(--accent-h), min(var(--accent-s), 80%), 78%);
@@ -282,11 +282,14 @@ watch(resolvedPins, () => requestPinCovers());
   min-height: 0;
   flex: 1;
 }
-.pinsDivider {
-  height: 1px;
-  margin: 8px 14px 6px;
-  background-color: transparent;
-  flex-shrink: 0;
+.pinsHeading {
+  margin: 18px 12px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: hsla(0, 0%, 100%, 0.46);
+  user-select: none;
 }
 .pinsList {
   display: flex;
@@ -329,6 +332,7 @@ watch(resolvedPins, () => requestPinCovers());
   transition: background-color var(--duration-hover) var(--ease-smooth);
   min-width: 0;
 }
+.pinItem:focus-within,
 .pinItem:hover,
 .pinItem.menuOpen {
   background-color: hsla(0, 0%, 100%, 0.05);
@@ -339,7 +343,7 @@ watch(resolvedPins, () => requestPinCovers());
 .pinCover {
   width: 42px;
   height: 42px;
-  border-radius: 5px;
+  border-radius: 9px;
   object-fit: cover;
   background-color: #202020;
   flex-shrink: 0;
@@ -368,7 +372,7 @@ watch(resolvedPins, () => requestPinCovers());
 .pinMeta {
   font-size: 12px;
   font-weight: 500;
-  color: hsla(0, 0%, 100%, 0.4);
+  color: hsla(0, 0%, 100%, 0.54);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -391,12 +395,16 @@ watch(resolvedPins, () => requestPinCovers());
   color: hsla(0, 0%, 100%, 0.9);
   background-color: hsla(0, 0%, 100%, 0.08);
 }
+.pinItem:focus-within .pinMoreBtn,
 .pinItem:hover .pinMoreBtn,
 .pinMoreBtn.menuOpen {
   opacity: 1;
 }
 
 .frameWrapper {
+  position: relative;
+  overflow: clip;
+  isolation: isolate;
   border-radius: 16px;
   background-color: var(--light-bg);
   background-image: linear-gradient(to bottom, hsla(var(--accent-h), calc(42% * var(--accent-k, 1)), 70%, 0.08) 0px, hsla(var(--accent-h), calc(42% * var(--accent-k, 1)), 80%, 0.04) 95px, hsla(var(--accent-h), calc(42% * var(--accent-k, 1)), 70%, 0) 375px);
@@ -434,6 +442,7 @@ watch(resolvedPins, () => requestPinCovers());
   }
 
   .navList {
+    --selection-radius: 14px;
     width: 100%;
     height: 100%;
     flex-direction: row;
@@ -458,7 +467,11 @@ watch(resolvedPins, () => requestPinCovers());
   }
 
   .navLink span {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 
   .navLink.searchLink {
@@ -502,8 +515,8 @@ watch(resolvedPins, () => requestPinCovers());
   }
 
   .navLink.router-link-active {
-    background-color: transparent !important;
-    color: #fff !important;
+    background-color: transparent;
+    color: #fff;
   }
 
   .navLink.router-link-active svg {

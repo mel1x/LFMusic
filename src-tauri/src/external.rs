@@ -1,6 +1,8 @@
 //! Free, keyless metadata sources (iTunes, Deezer, MusicBrainz/CAA, Wikipedia) for album order,
 //! covers and artist avatars. Images are cached as WebP and served via `lfmusic-external://`.
 
+pub mod discovery;
+
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -151,7 +153,7 @@ fn host_send_lock(host: &str) -> Arc<Mutex<()>> {
 }
 
 /// Waits until the host's next slot is free, then reserves it.
-fn host_throttle(host: &str) {
+fn host_throttle(host: &str, deadline: Option<Instant>) -> Result<(), String> {
     let sleep_dur = {
         let reg = host_registry();
         let mut guard = reg.lock().unwrap_or_else(|e| e.into_inner());
@@ -163,12 +165,16 @@ fn host_throttle(host: &str) {
                 earliest = b;
             }
         let target = if earliest > now { earliest } else { now };
+        if deadline.is_some_and(|end| target >= end) {
+            return Err(format!("{host}: search deadline exceeded"));
+        }
         st.next_slot = Some(target + host_min_gap(host));
         target.saturating_duration_since(now)
     };
     if !sleep_dur.is_zero() {
         std::thread::sleep(sleep_dur);
     }
+    Ok(())
 }
 
 fn register_backoff(host: &str, secs: u64) {
@@ -197,11 +203,26 @@ fn send_throttled(
     builder: reqwest::blocking::RequestBuilder,
     host: &str,
 ) -> Result<reqwest::blocking::Response, String> {
+    send_throttled_until(builder, host, None)
+}
+
+fn send_throttled_until(
+    builder: reqwest::blocking::RequestBuilder,
+    host: &str,
+    deadline: Option<Instant>,
+) -> Result<reqwest::blocking::Response, String> {
     // Strict hosts: hold the per-host lock for the whole request; `lock` must outlive `_guard`.
     let lock = host_needs_serialized_requests(host).then(|| host_send_lock(host));
     let _guard = lock.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
 
-    host_throttle(host);
+    host_throttle(host, deadline)?;
+    let builder = if let Some(end) = deadline {
+        let remaining = end.checked_duration_since(Instant::now())
+            .ok_or_else(|| format!("{host}: search deadline exceeded"))?;
+        builder.timeout(remaining.min(Duration::from_secs(3)))
+    } else {
+        builder
+    };
     let resp = builder.send().map_err(|e| e.to_string())?;
     let code = resp.status().as_u16();
     if code == 429 || code == 503 {
@@ -219,7 +240,13 @@ fn send_throttled_json<T: serde::de::DeserializeOwned>(
     builder: reqwest::blocking::RequestBuilder,
     host: &str,
 ) -> Result<T, String> {
-    let resp = send_throttled(builder, host)?;
+    decode_throttled_json(send_throttled(builder, host)?, host)
+}
+
+fn decode_throttled_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::blocking::Response,
+    host: &str,
+) -> Result<T, String> {
     let text = resp.text().map_err(|e| e.to_string())?;
     if text.trim().is_empty() {
         register_backoff(host, SOFT_RATE_LIMIT_BACKOFF_SECS);
@@ -1396,13 +1423,14 @@ struct DeezerPageResp<T> {
 }
 
 fn deezer_retry_json<T>(
+    deadline: Option<Instant>,
     build_req: impl Fn() -> reqwest::blocking::RequestBuilder,
 ) -> Result<Option<DeezerPageResp<T>>, String>
 where
     T: serde::de::DeserializeOwned,
 {
     for attempt in 0..2 {
-        let resp = send_throttled(build_req(), "api.deezer.com")?;
+        let resp = send_throttled_until(build_req(), "api.deezer.com", deadline)?;
         if !resp.status().is_success() {
             return Ok(None);
         }
@@ -1419,6 +1447,7 @@ where
 
 /// Pagination uses the raw Deezer count: filtering would zero `has_more` too early.
 fn deezer_search_tracks(
+    deadline: Instant,
     client: &reqwest::blocking::Client,
     query: &str,
     index: u32,
@@ -1447,7 +1476,7 @@ fn deezer_search_tracks(
 
     let idx_str = index.to_string();
     let lim_str = limit.to_string();
-    let resp: DeezerPageResp<Hit> = deezer_retry_json(|| {
+    let resp: DeezerPageResp<Hit> = deezer_retry_json(Some(deadline), || {
         client.get("https://api.deezer.com/search/track").query(&[
             ("q", query),
             ("index", idx_str.as_str()),
@@ -1508,6 +1537,7 @@ fn pick_image(candidates: &[Option<String>]) -> Option<String> {
 }
 
 fn deezer_search_albums(
+    deadline: Instant,
     client: &reqwest::blocking::Client,
     query: &str,
     limit: u32,
@@ -1532,12 +1562,13 @@ fn deezer_search_albums(
         name: Option<String>,
     }
 
-    let resp: SearchResp = send_throttled(
+    let resp: SearchResp = send_throttled_until(
         client.get("https://api.deezer.com/search/album").query(&[
             ("q", query),
             ("limit", limit.to_string().as_str()),
         ]),
         "api.deezer.com",
+        Some(deadline),
     )?
     .json()
     .map_err(|e| e.to_string())?;
@@ -1564,6 +1595,7 @@ fn deezer_search_albums(
 }
 
 fn deezer_search_artists(
+    deadline: Option<Instant>,
     client: &reqwest::blocking::Client,
     query: &str,
     limit: u32,
@@ -1581,12 +1613,13 @@ fn deezer_search_artists(
         picture_medium: Option<String>,
     }
 
-    let resp: SearchResp = send_throttled(
+    let resp: SearchResp = send_throttled_until(
         client.get("https://api.deezer.com/search/artist").query(&[
             ("q", query),
             ("limit", limit.to_string().as_str()),
         ]),
         "api.deezer.com",
+        deadline,
     )?
     .json()
     .map_err(|e| e.to_string())?;
@@ -1794,30 +1827,34 @@ struct DeezerArtistRef {
 }
 
 #[derive(Deserialize)]
-struct DeezerRelease {
+pub struct DeezerRelease {
     id: u64,
     title: String,
+    #[serde(alias = "cover_url")]
     cover_xl: Option<String>,
     cover_big: Option<String>,
     cover_medium: Option<String>,
     nb_tracks: Option<u32>,
     record_type: Option<String>,
+    release_date: Option<String>,
 }
 
 fn deezer_catalog_items<T: serde::de::DeserializeOwned>(path: &str) -> Result<Vec<T>, String> {
     let url = format!("https://api.deezer.com/{}", path);
     let mut items = Vec::new();
+    let mut previous_next = None;
     loop {
         let index = items.len();
-        let page: DeezerPageResp<T> = deezer_retry_json(|| {
+        let page: DeezerPageResp<T> = deezer_retry_json(None, || {
             client().get(&url).query(&[("limit", 100), ("index", index)])
         })?
         .ok_or_else(|| format!("Deezer HTTP error: {}", path))?;
 
         let more = page.next.is_some() || index + page.data.len() < page.total as usize;
-        if more && page.data.is_empty() {
+        if more && (page.data.is_empty() || (page.next.is_some() && previous_next == page.next)) {
             return Err(format!("Deezer returned an incomplete catalog: {}", path));
         }
+        previous_next = page.next;
         items.extend(page.data);
         if !more {
             return Ok(items);
@@ -1841,7 +1878,7 @@ fn artist_top_tracks(id: u64) -> Result<Vec<ExternalSearchTrack>, String> {
         album: Option<DeezerRelease>,
     }
 
-    let page = deezer_retry_json::<TopHit>(|| {
+    let page = deezer_retry_json::<TopHit>(None, || {
         client().get(format!("https://api.deezer.com/artist/{}/top", id))
             .query(&[("limit", 20)])
     })?
@@ -1903,9 +1940,17 @@ fn unique_artist_recordings(
     tracks
 }
 
-/// Tracks credited to the artist on their Deezer releases, ordered by rank.
-pub fn artist_tracks(id: u64) -> Result<Vec<ExternalSearchTrack>, String> {
-    let releases = artist_releases(id)?;
+#[derive(Serialize)]
+pub struct ArtistRecording {
+    pub recording_id: u64,
+    pub isrc: Option<String>,
+    pub rank: u32,
+    #[serde(flatten)]
+    pub track: ExternalSearchTrack,
+}
+
+/// The profile already contains all releases. Fetch one batch without re-reading the discography.
+pub fn artist_tracks(id: u64, releases: &[DeezerRelease]) -> Result<Vec<ArtistRecording>, String> {
     let mut tracks = Vec::new();
     // Keep only a few requests in flight so large catalogs do not crowd out search.
     for batch in releases.chunks(4) {
@@ -1921,27 +1966,33 @@ pub fn artist_tracks(id: u64) -> Result<Vec<ExternalSearchTrack>, String> {
     }
     Ok(unique_artist_recordings(id, tracks)
         .into_iter()
-        .map(|(release, track)| ExternalSearchTrack {
-            title: track.title,
-            artist: track.artist.name,
-            album: Some(release.title.clone()),
-            duration_secs: track.duration,
-            cover_url: pick_image(&[
-                release.cover_xl.clone(),
-                release.cover_big.clone(),
-                release.cover_medium.clone(),
-            ]),
-            source: "Deezer".to_string(),
-            in_library: false,
-            artist_id: Some(track.artist.id),
-            album_id: Some(release.id),
-            genre: None,
-            source_url: None,
+        .map(|(release, track)| ArtistRecording {
+            recording_id: track.id,
+            isrc: track.isrc,
+            rank: track.rank,
+            track: ExternalSearchTrack {
+                title: track.title,
+                artist: track.artist.name,
+                album: Some(release.title.clone()),
+                duration_secs: track.duration,
+                cover_url: pick_image(&[
+                    release.cover_xl.clone(),
+                    release.cover_big.clone(),
+                    release.cover_medium.clone(),
+                ]),
+                source: "Deezer".to_string(),
+                in_library: false,
+                artist_id: Some(track.artist.id),
+                album_id: Some(release.id),
+                genre: None,
+                source_url: None,
+            },
         })
         .collect())
 }
 
 fn itunes_search_tracks(
+    deadline: Instant,
     client: &reqwest::blocking::Client,
     query: &str,
     limit: u32,
@@ -1966,7 +2017,7 @@ fn itunes_search_tracks(
         primary_genre_name: Option<String>,
     }
 
-    let resp: SearchResp = send_throttled_json(
+    let resp = send_throttled_until(
         client.get("https://itunes.apple.com/search").query(&[
             ("term", query),
             ("entity", "song"),
@@ -1974,7 +2025,9 @@ fn itunes_search_tracks(
             ("media", "music"),
         ]),
         "itunes.apple.com",
+        Some(deadline),
     )?;
+    let resp: SearchResp = decode_throttled_json(resp, "itunes.apple.com")?;
 
     Ok(resp
         .results
@@ -2028,23 +2081,30 @@ pub fn search_tracks(
     title: Option<&str>,
     index: u32,
     limit: u32,
-) -> ExternalSearchPage {
+) -> Result<ExternalSearchPage, String> {
     let q = query.trim();
     if q.is_empty() {
-        return ExternalSearchPage {
+        return Ok(ExternalSearchPage {
             tracks: Vec::new(),
             albums: Vec::new(),
             artists: Vec::new(),
             next_index: index,
             has_more: false,
-        };
+        });
     }
     let client = client();
+    // One budget for the whole page, including provider throttling and retries.
+    let deadline = Instant::now() + Duration::from_secs(7);
+    let mut track_error = None;
 
-    let (mut results, deezer_raw, deezer_has_more) = match deezer_search_tracks(client, q, index, limit) {
+    let (mut results, deezer_raw, deezer_has_more) = match deezer_search_tracks(deadline, client, q, index, limit) {
         Ok(triple) => triple,
         Err(e) => {
+            if index != 0 {
+                return Err(e);
+            }
             eprintln!("[external] deezer track search error: {}", e);
+            track_error = Some(e);
             (Vec::new(), 0, false)
         }
     };
@@ -2057,7 +2117,7 @@ pub fn search_tracks(
             let (a, t) = (a.trim(), t.trim());
             if !a.is_empty() && !t.is_empty() {
                 let adv = deezer_advanced_query(a, t);
-                match deezer_search_tracks(client, &adv, 0, limit) {
+                match deezer_search_tracks(deadline, client, &adv, 0, limit) {
                     Ok((exact, _, _)) if !exact.is_empty() => {
                         let mut seen: std::collections::HashSet<String> = exact
                             .iter()
@@ -2077,8 +2137,9 @@ pub fn search_tracks(
         }
 
     if index == 0 && deezer_raw < limit {
-        match itunes_search_tracks(client, q, limit) {
+        match itunes_search_tracks(deadline, client, q, limit) {
             Ok(itunes) => {
+                track_error = None;
                 let mut seen: std::collections::HashSet<String> = results
                     .iter()
                     .map(|t| track_identity_key(&t.artist, &t.title, t.album.as_deref()))
@@ -2094,11 +2155,11 @@ pub fn search_tracks(
     }
 
     let (albums, artists) = if index == 0 {
-        let albums = deezer_search_albums(client, q, 12).unwrap_or_else(|e| {
+        let albums = deezer_search_albums(deadline, client, q, 12).unwrap_or_else(|e| {
             eprintln!("[external] deezer album search error: {}", e);
             Vec::new()
         });
-        let artists = deezer_search_artists(client, q, 12).unwrap_or_else(|e| {
+        let artists = deezer_search_artists(Some(deadline), client, q, 12).unwrap_or_else(|e| {
             eprintln!("[external] deezer artist search error: {}", e);
             Vec::new()
         });
@@ -2107,7 +2168,11 @@ pub fn search_tracks(
         (Vec::new(), Vec::new())
     };
 
-    ExternalSearchPage { tracks: results, albums, artists, next_index, has_more }
+    if results.is_empty() && albums.is_empty() && artists.is_empty()
+        && let Some(error) = track_error {
+            return Err(error);
+        }
+    Ok(ExternalSearchPage { tracks: results, albums, artists, next_index, has_more })
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2639,6 +2704,33 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires live catalog access"]
+    fn live_download_search() {
+        for (query, expect_empty) in [("lfmzzqv723918xk29", true), ("Kevin MacLeod", false)] {
+            let start = Instant::now();
+            let page = search_tracks(query, None, None, 0, 10).unwrap();
+            println!("{query}: {:?}, {} tracks, {} albums, {} artists",
+                start.elapsed(), page.tracks.len(), page.albums.len(), page.artists.len());
+            assert!(start.elapsed() < Duration::from_secs(8));
+            assert_eq!(page.tracks.is_empty() && page.albums.is_empty() && page.artists.is_empty(), expect_empty);
+        }
+    }
+
+    #[test]
+    fn expired_search_does_not_reserve_a_host_slot() {
+        let host = "search-deadline.test";
+        assert!(host_throttle(host, Some(Instant::now())).is_err());
+        assert!(host_registry().lock().unwrap()[host].next_slot.is_none());
+    }
+
+    #[test]
+    fn search_respects_backoff_without_waiting_past_deadline() {
+        let host = "search-backoff.test";
+        register_backoff(host, 20);
+        assert!(host_throttle(host, Some(Instant::now() + Duration::from_secs(7))).is_err());
+    }
+
+    #[test]
     fn normalize_lowercases_and_collapses_punctuation_to_single_spaces() {
         assert_eq!(normalize("  Hello,   World!!  "), "hello world");
         assert_eq!(normalize("Bohemian-Rhapsody"), "bohemian rhapsody");
@@ -2920,6 +3012,27 @@ mod tests {
         assert!(cover_file.ends_with(".webp"));
         assert!(cover_file.starts_with('c'));
         assert_ne!(artist_file, cover_file);
+    }
+
+    #[test]
+    #[ignore = "requires live Deezer access"]
+    fn live_artist_catalog() {
+        let id = 13292855;
+        let releases = artist_releases(id).unwrap();
+        let mut recordings = HashSet::new();
+        let mut ids = HashSet::new();
+        let mut count = 0;
+        for batch in releases.chunks(4) {
+            for item in artist_tracks(id, batch).unwrap() {
+                let code = item.isrc.as_deref().unwrap_or_default().trim().to_ascii_uppercase();
+                if ids.insert(item.recording_id) && (code.is_empty() || recordings.insert(code)) {
+                    count += 1;
+                }
+            }
+        }
+        println!("{} releases, {} recordings", releases.len(), count);
+        assert!(count > 0);
+        assert_eq!(count, artist_tracks(id, &releases).unwrap().len());
     }
 
     #[test]

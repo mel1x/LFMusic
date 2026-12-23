@@ -79,6 +79,16 @@
     "extraBlockNextTrack": "Next track"
   },
   "player": {
+    "previousTrack": "Previous track",
+    "play": "Play",
+    "pause": "Pause",
+    "shuffle": "Shuffle",
+    "repeat": "Repeat track",
+    "queue": "Queue",
+    "seek": "Track position",
+    "volume": "Volume",
+    "fullscreen": "Fullscreen",
+    "menu": "Track menu",
     "nextTrack": "Next track",
     "noTrack": "No track",
     "untitled": "Untitled",
@@ -112,6 +122,29 @@
     "tracksReadyButton": "Got it"
   },
   "downloads": {
+    "discovery": {
+      "releases": "Latest from your favorite artists",
+      "tracks": "You might like",
+      "related": "Similar artists",
+      "because": "Similar to {artist}",
+      "next": "Next",
+      "prev": "Previous",
+      "another": "More picks",
+      "refresh": "Refresh recommendations",
+      "loading": "Looking for new releases",
+      "unavailable": "Could not load recommendations",
+      "partial": "Some recommendations are unavailable",
+      "empty": "No new recommendations yet",
+      "cold": "No favorite artists yet",
+      "coldHint": "Add music to your library or search for an artist.",
+      "off": "Personalized recommendations are off",
+      "settings": "Open settings",
+      "privacy": "LFMusic searches Deezer for artist names to find new releases. Your listening history stays on this device.",
+      "queue": "Queue",
+      "back": "Back to recommendations",
+      "noJobs": "Your queue is empty",
+      "errors": "Errors: {count}"
+    },
     "title": "Downloads",
     "searchPlaceholder": "Track, album, artist or link",
     "searchDisabledPlaceholder": "Install the download components first",
@@ -140,7 +173,13 @@
     "listColTitle": "Title",
     "emptyNothingTitle": "Nothing found",
     "emptyNothingDesc": "Check the spelling or add the artist name",
+    "searchLoading": "Searching for music",
+    "searchTimeout": "Search timed out",
+    "artistLoading": "Loading artist",
+    "artistError": "Could not load artist",
     "searchError": "Search failed - check your internet connection",
+    "clearSearch": "Clear search",
+    "moreError": "Could not load more tracks",
     "link": {
       "resolving": "Reading the link...",
       "errorTitle": "Couldn't open the link",
@@ -320,7 +359,52 @@
     "topArtists": "Your top artists",
     "recent": "Recently played"
   },
+  "navigation": {
+    "pinned": "Pinned"
+  },
   "mix": {
+    "title": "My mix",
+    "wave": "Personal radio",
+    "profile": "Music profile",
+    "play": "Play",
+    "pause": "Pause",
+    "resume": "Resume",
+    "building": "Preparing",
+    "shuffle": "Shuffle mix",
+    "settings": "Mix settings",
+    "close": "Close",
+    "mood": "Mood",
+    "composition": "Track familiarity",
+    "fresh": "Discover",
+    "balanced": "Balanced",
+    "favorite": "Favorites",
+    "moods": {
+      "mix": {
+        "name": "Any",
+        "desc": "Favorites and discoveries from your library",
+        "short": "Picked for you"
+      },
+      "energetic": {
+        "name": "Upbeat",
+        "desc": "High-energy tracks to keep up the pace",
+        "short": "Fast tempo"
+      },
+      "relax": {
+        "name": "Calm",
+        "desc": "Soft music for relaxing or focusing",
+        "short": "Gentle sounds"
+      },
+      "dance": {
+        "name": "Dance",
+        "desc": "Rhythms that make you want to move",
+        "short": "A strong beat"
+      },
+      "melancholic": {
+        "name": "Sad",
+        "desc": "Melancholic tracks for a quiet evening",
+        "short": "Mellow and wistful"
+      }
+    },
     "nowPlaying": "Now in the mix"
   },
   "stats": {
@@ -553,6 +637,8 @@
     "mixLabel": "Mix"
   },
   "source": {
+    "Новинки и рекомендации в разделе скачивания": "New releases and recommendations in Downloads",
+    "При открытии раздела LFMusic ищет любимых исполнителей по имени в Deezer. История прослушиваний остается на устройстве.": "When you open Downloads, LFMusic searches Deezer for your favorite artists by name. Your listening history stays on this device.",
     "Найти настройку": "Search settings",
     "Интерфейс": "Interface",
     "Музыка": "Music",
@@ -579,16 +665,6 @@
     "Спокойное": "Calm",
     "Танцевальное": "Dance",
     "Грустное": "Sad",
-    "Бесконечный поток из вашей библиотеки, собранный под ваш вкус.": "An endless stream from your library, tailored to your taste.",
-    "Заряжающие энергией треки, чтобы держать высокий темп.": "Energizing tracks to keep the pace high.",
-    "Расслабряющая музыка для отдыха и концентрации.": "Relaxing music for rest and focus.",
-    "Ритмичный танцевальный поток с высокой подачей.": "A rhythmic dance flow with high energy.",
-    "Меланхоличные треки для задумчивого настроения.": "Melancholic tracks for a thoughtful mood.",
-    "Поток под ваш вкус": "A stream for your taste",
-    "Заряд энергии и темп": "Energy and pace",
-    "Для отдыха и концентрации": "For rest and focus",
-    "Ритмичный бит и движение": "Rhythmic beat and motion",
-    "Задумчивые и мягкие треки": "Thoughtful, gentle tracks",
     "Загрузка музыкального профиля...": "Loading music profile...",
     "Музыкальный профиль": "Music profile",
     "Ваш характер": "Your vibe",

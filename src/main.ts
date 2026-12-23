@@ -8,10 +8,12 @@ import { vTruncate } from "./directives/truncateTooltip";
 import { vTooltip } from "./directives/tooltip";
 import { installDevCapture } from "./composables/useDevTools";
 
-try {
-    installDevCapture();
-} catch (e) {
-    console.warn("Dev capture failed:", e);
+if (import.meta.env.DEV) {
+    try {
+        installDevCapture();
+    } catch (e) {
+        console.warn("Dev capture failed:", e);
+    }
 }
 
 createApp(App)

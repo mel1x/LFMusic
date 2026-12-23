@@ -1,4 +1,4 @@
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, toRaw } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { usePlayer } from './usePlayer'
@@ -40,6 +40,13 @@ export interface ExternalSearchArtist {
   name: string
   picture_url: string | null
   source: string
+}
+
+export function downloadArtistRoute(artist: ExternalSearchArtist) {
+  return {
+    path: '/downloads/artist/' + artist.id,
+    state: { artistName: artist.name, artistPicture: artist.picture_url },
+  }
 }
 
 export interface ExternalAlbumDetail {
@@ -159,7 +166,18 @@ export interface DownloaderSettings {
 
 const emptyTool = (): ToolInfo => ({ installed: false, managed: false, version: null, latest: null, update_available: false })
 
+interface QueueSnapshot {
+  items: DownloadItem[]
+  batch_success: number
+}
+
 const queue = ref<DownloadItem[]>([])
+const batchSuccess = ref(0)
+
+function applySnapshot(snapshot: QueueSnapshot) {
+  batchSuccess.value = snapshot.batch_success
+  queue.value = snapshot.items
+}
 const tools = ref<ToolsState>({
   info: { ytdlp: emptyTool(), deno: emptyTool(), ffmpeg: emptyTool(), unsupported: false },
   busy: false,
@@ -188,9 +206,26 @@ const ffmpegMissing = computed(() => toolsLoaded.value && !tools.value.info.ffmp
 const toolsUpdateAvailable = computed(() =>
   tools.value.info.ytdlp.update_available || tools.value.info.deno.update_available,
 )
-const activeCount = computed(() =>
-  queue.value.filter(i => i.stage !== 'done' && i.stage !== 'error').length,
-)
+// Completed history stays visible, but only the current batch contributes to progress.
+const batch = computed(() => {
+  let pending = 0, finished = 0, progress = 0, speed = 0
+  for (const item of queue.value) {
+    if (item.stage === 'error') continue
+    if (item.stage === 'done') {
+      finished++
+      continue
+    }
+    pending++
+    progress += item.progress
+    if (item.stage === 'downloading') speed += item.speed_bps ?? 0
+  }
+  const done = pending ? batchSuccess.value : finished
+  const total = pending + done
+  const fraction = total ? (done + progress) / total : 0
+  const pct = Math.min(pending ? 99 : 100, Math.round(fraction * 100))
+  return { done, total, pending, pct, speed: speed > 0 ? formatBytes(speed) : '' }
+})
+const activeCount = computed(() => batch.value.pending)
 
 /** Port of Rust external::normalize / track_identity_key: must stay identical. */
 // Rust char::is_alphanumeric = Alphabetic or Numeric, not just \p{L}.
@@ -240,6 +275,18 @@ function scheduleLibraryRefresh(): void {
   }, 400)
 }
 
+// IPC promises cannot be aborted. Ignore late results after the UI deadline.
+export async function withDownloadTimeout<T>(request: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([request, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new DOMException('Request timed out', 'TimeoutError')), ms)
+    })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function refreshTools(): Promise<ToolsState> {
   const state = await invoke<ToolsState>('tools_status')
   tools.value = state
@@ -263,8 +310,12 @@ async function checkUpdates(force = false): Promise<void> {
 async function init(): Promise<void> {
   if (initialized || isAndroidRuntime()) return
   initialized = true
+  let receivedSnapshot = false
   try {
-    await listen<{ items: DownloadItem[] }>('downloads_queue', (e) => { queue.value = e.payload.items })
+    await listen<QueueSnapshot>('downloads_queue', e => {
+      receivedSnapshot = true
+      applySnapshot(e.payload)
+    })
     await listen<ToolsState>('downloads_tools', (e) => {
       tools.value = e.payload
       toolsLoaded.value = true
@@ -274,7 +325,9 @@ async function init(): Promise<void> {
     console.error('Ошибка подписки на события загрузок:', e)
   }
   try {
-    queue.value = (await invoke<{ items: DownloadItem[] }>('downloads_snapshot')).items
+    const snapshot = await invoke<QueueSnapshot>('downloads_snapshot')
+    // Restoring queued jobs can trigger a newer worker event before invoke resolves.
+    if (!receivedSnapshot) applySnapshot(snapshot)
   } catch (e) {
     console.error('Ошибка загрузки очереди:', e)
   }
@@ -432,22 +485,93 @@ function formatBytes(bps: number): string {
   return `${Math.max(1, Math.round(bps / 1024))} КБ/с`
 }
 
-// Share the catalog request between the artist profile and its track list.
-let recentArtistCatalog: { id: number; request: Promise<ExternalSearchTrack[]>; expiresAt: number } | undefined
+// Keep resolved values for the first render and share requests across route changes.
+function artistCache<T>(fetch: (id: number) => Promise<T>, limit: number) {
+  const entries = new Map<number, { request: Promise<T>; value?: T; expires: number }>()
 
-function artistTracks(id: number): Promise<ExternalSearchTrack[]> {
-  if (recentArtistCatalog?.id === id && recentArtistCatalog.expiresAt > Date.now()) {
-    return recentArtistCatalog.request
+  function get(id: number) {
+    const entry = entries.get(id)
+    if (!entry || entry.expires <= Date.now()) return
+    entries.delete(id)
+    entries.set(id, entry)
+    return entry
   }
 
-  const request = invoke<ExternalSearchTrack[]>('downloads_artist_tracks', { artistId: id })
-  const catalog = { id, request, expiresAt: Infinity }
-  recentArtistCatalog = catalog
-  void request.then(
-    () => { catalog.expiresAt = Date.now() + 120_000 },
-    () => { if (recentArtistCatalog === catalog) recentArtistCatalog = undefined },
-  )
-  return request
+  function load(id: number): Promise<T> {
+    const cached = get(id)
+    if (cached) return cached.request
+    const entry = { request: fetch(id), value: undefined as T | undefined, expires: Infinity }
+    entries.set(id, entry)
+    if (entries.size > limit) entries.delete(entries.keys().next().value!)
+    function discard() {
+      if (entries.get(id) === entry) entries.delete(id)
+    }
+    void entry.request.then(value => {
+      if (value == null) return discard()
+      entry.value = value
+      entry.expires = Date.now() + 5 * 60_000
+    }, discard)
+    return entry.request
+  }
+
+  return { load, peek: (id: number) => get(id)?.value }
+}
+
+const profiles = artistCache(id => withDownloadTimeout(
+  invoke<ExternalArtistDetail | null>('downloads_artist', { artistId: id }), 12000,
+), 10)
+interface ArtistRecording extends ExternalSearchTrack {
+  recording_id: number
+  isrc: string | null
+  rank: number
+}
+
+// A profile and its catalog expire together. Only advance after a successful batch.
+function createArtistCatalog(profile: ExternalArtistDetail) {
+  const tracks: ArtistRecording[] = []
+  const ids = new Set<number>()
+  const codes = new Map<string, number>()
+  let cursor = 0
+  let pending: Promise<void> | undefined
+
+  function next() {
+    if (pending) return pending
+    const releases = profile.albums.slice(cursor, cursor + 4)
+    if (!releases.length) return Promise.resolve()
+    pending = invoke<ArtistRecording[]>('downloads_artist_tracks', { artistId: profile.id, releases })
+      .then(batch => {
+        for (const track of batch) {
+          if (ids.has(track.recording_id)) continue
+          ids.add(track.recording_id)
+          const code = track.isrc?.trim().toUpperCase()
+          const previous = code ? codes.get(code) : undefined
+          if (previous !== undefined) {
+            if (track.rank > tracks[previous].rank) tracks[previous] = track
+            continue
+          }
+          if (code) codes.set(code, tracks.length)
+          tracks.push(track)
+        }
+        cursor += releases.length
+      })
+      .finally(() => { pending = undefined })
+    return pending
+  }
+
+  return { tracks, next, get complete() { return cursor >= profile.albums.length } }
+}
+
+type ArtistCatalog = ReturnType<typeof createArtistCatalog>
+const catalogs = new WeakMap<ExternalArtistDetail, ArtistCatalog>()
+
+function artistCatalog(profile: ExternalArtistDetail): ArtistCatalog {
+  const key = toRaw(profile)
+  let catalog = catalogs.get(key)
+  if (!catalog) {
+    catalog = createArtistCatalog(key)
+    catalogs.set(key, catalog)
+  }
+  return catalog
 }
 
 export function useDownloads() {
@@ -489,11 +613,13 @@ export function useDownloads() {
     ffmpegMissing,
     toolsUpdateAvailable,
     activeCount,
+    batch,
     search,
     resolveLink,
     albumDetail: (id: number) => invoke<ExternalAlbumDetail | null>('downloads_album', { albumId: id }),
-    artistDetail: (id: number) => invoke<ExternalArtistDetail | null>('downloads_artist', { artistId: id }),
-    artistTracks,
+    artistDetail: profiles.load,
+    cachedArtist: profiles.peek,
+    artistCatalog,
     enqueue,
     notQueued,
     cancel: (id: number) => invoke('downloads_cancel', { id }),

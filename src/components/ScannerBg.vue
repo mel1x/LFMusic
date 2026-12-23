@@ -7,10 +7,12 @@
  * sold or redistributed on its own.
  *
  * Changes: plain WebGL2 instead of ogl, no mouse interaction, colors follow
- * the app accent, music energy speeds up the sweep and lifts the glow,
+ * the app accent, mood and music energy shape two flowing bands,
  * ~30fps at CSS pixel resolution.
  */
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { usePlayer } from '../composables/usePlayer'
+import { useSpectrum } from '../composables/useSpectrum'
 import { frameLoop } from '../utils/frameLoop'
 
 const VERT = `#version 300 es
@@ -25,81 +27,55 @@ precision highp float;
 uniform vec2 iResolution;
 uniform float iTime;
 uniform float uEnergy;
+uniform float uPace;
 uniform vec3 uColor1;
 uniform vec3 uColor2;
 uniform vec3 uColor3;
 out vec4 fragColor;
 
-const float TAU = 6.2831853;
-const float SCALE = 1.5;
-const float FREQUENCY = 2.0;
-const float RIPPLE = 0.22;
-const float SWEEP_WIDTH = 1.6;
-const float SWEEP_FALLOFF = 6.0;
-const float BAND_DENSITY = 11.0;
-const float LINE_SHARPNESS = 5.5;
-const float GLOW = 0.22;
-const float COLOR_SPREAD = 0.7;
-const float CONTRAST = 1.15;
-const float SOFTNESS = 1.4;
-const float VIGNETTE = 0.45;
-const float GRAIN = 0.05;
-
-float signalField(vec2 p, float t) {
-  float w = sin(p.x * 1.3 + t * 0.7);
-  w += sin(p.y * 1.7 - t * 0.52) * 0.8;
-  w += sin((p.x + p.y) * 0.9 + t * 0.91) * 0.6;
-  w += sin((p.x - p.y) * 1.53 - t * 0.63) * 0.42;
-  return w * 0.35;
-}
-
-vec3 palette(float f) {
-  f = pow(clamp(f, 0.0, 1.0), CONTRAST);
-  vec3 c = mix(uColor1, uColor2, smoothstep(0.08, 0.6, f));
-  return mix(c, uColor3, smoothstep(0.68, 1.0, f));
-}
-
-float scanBand(float x, float aa, float sharp) {
-  float v = mix(0.5, 0.5 + 0.5 * cos(x * TAU), aa);
-  return pow(v, sharp);
+// A moving scan passes through each group of fine, anti-aliased lines.
+vec3 ribbon(vec2 p, float phase, vec3 tint) {
+    float x = p.x;
+    float t = iTime + phase;
+    float sweep = sin(4.6*x + 0.65*sin(t) + phase);
+    float twist = cos(7.5*x - 0.85*t + phase);
+    float axis = (0.21 + 0.22*uPace + 0.06*uEnergy) * sweep
+               + 0.13*sin(8.0*x - t + phase) + 0.08*cos(4.0*x + 1.1*t);
+    float spread = 0.31 + 0.17*twist + 0.06*sin(6.0*x + t);
+    float d = (p.y - axis) / spread;
+    float strand = d * (11.0 + 5.0*uPace) + 1.1*sin(4.0*d + t + x*3.0);
+    float aa = max(fwidth(strand), 0.001);
+    float line = 1.0 - smoothstep(0.0, min(0.5, 1.15*aa), abs(fract(strand + 0.5) - 0.5));
+    line = mix(line, 0.32, smoothstep(0.25, 0.75, aa));
+    float light = 0.5 + 0.5*cos(3.2*d + 2.4*x - t);
+    float envelope = 1.0 - smoothstep(0.1, 1.25, abs(d));
+    vec3 color = mix(tint, uColor3, 0.42*light*light);
+    return color * envelope * (0.09 + 0.18*light + line*(0.39 + 0.64*light));
 }
 
 void main() {
-  vec2 uv0 = (gl_FragCoord.xy * 2.0 - iResolution.xy) / iResolution.y;
-  vec2 p = uv0 / SCALE;
-  float t = iTime;
-
-  float sig = signalField(p * FREQUENCY, t);
-  float coord = p.y + sig * RIPPLE;
-
-  // iTime is already scaled by speed and music energy in the render loop.
-  float phase = coord / SWEEP_WIDTH - t * 0.25;
-  float sweep = pow(0.5 + 0.5 * cos(phase * TAU), SWEEP_FALLOFF);
-
-  float lc = coord * BAND_DENSITY;
-  float aa = clamp(1.0 / (1.0 + SOFTNESS * fwidth(lc) * 3.0), 0.0, 1.0);
-
-  float bodyBase = clamp(0.5 + 0.5 * sig, 0.0, 1.0);
-  float body = bodyBase * bodyBase * (GLOW + uEnergy * 0.18) * sweep;
-
-  float split = COLOR_SPREAD * 0.16;
-  float fr = clamp(scanBand(lc + split, aa, LINE_SHARPNESS) * sweep + body, 0.0, 1.0);
-  float fg = clamp(scanBand(lc, aa, LINE_SHARPNESS) * sweep + body, 0.0, 1.0);
-  float fb = clamp(scanBand(lc - split, aa, LINE_SHARPNESS) * sweep + body, 0.0, 1.0);
-
-  vec3 col = vec3(palette(fr).r, palette(fg).g, palette(fb).b);
-
-  float inten = (fr + fg + fb) * 0.3333333 * (1.0 + uEnergy * 0.35);
-  inten *= 1.0 - 0.18 * (0.5 + 0.5 * cos(gl_FragCoord.y * 1.7));
-  float g = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233)) + iTime) * 43758.5453);
-  inten += (g - 0.5) * GRAIN;
-  inten *= clamp(1.0 - VIGNETTE * smoothstep(0.55, 1.65, length(uv0)), 0.0, 1.0);
-  inten = clamp(inten, 0.0, 1.0);
-
-  fragColor = vec4(clamp(col, 0.0, 1.0) * inten, inten);
+    vec2 p = gl_FragCoord.xy / iResolution * 2.0 - 1.0;
+    float portrait = 1.0 - smoothstep(0.93, 1.32, iResolution.x / iResolution.y);
+    float side = smoothstep(0.27, 0.78, abs(p.x));
+    p.y -= 0.08;
+    vec2 a = p;
+    vec2 b = p;
+    a.y = mix(p.y, (p.y - 0.57)*2.1, portrait);
+    b.y = mix(p.y, (p.y + 0.58)*2.15, portrait);
+    vec3 col = ribbon(a, 0.0, uColor1) + (0.72 + 0.28*portrait)*ribbon(b, 1.7, uColor2);
+    // Keep the title clear even where the two bands cross on narrow screens.
+    float topBottom = smoothstep(0.32, 0.61, abs(p.y)) * (0.62 + 0.38*side);
+    float mask = mix(0.025 + 0.975*side, topBottom, portrait);
+    mask *= 1.0 - smoothstep(0.64, 0.94, abs(p.y));
+    col *= mask * (0.84 + 0.35*uEnergy);
+    fragColor = vec4(col, min(1.0, max(col.r, max(col.g, col.b))));
 }
 `
 
+const props = defineProps<{ mood: string }>()
+const paceByMood: Record<string, number> = { mix: 0.45, energetic: 1, dance: 0.8, relax: 0, melancholic: 0.2 }
+const spectrum = useSpectrum()
+const { isPlaying } = usePlayer()
 const canvasEl = ref<HTMLCanvasElement | null>(null)
 
 let gl: WebGL2RenderingContext | null = null
@@ -107,27 +83,30 @@ let prog: WebGLProgram | null = null
 let uRes: WebGLUniformLocation | null = null
 let uTime: WebGLUniformLocation | null = null
 let uEnergy: WebGLUniformLocation | null = null
+let uPace: WebGLUniformLocation | null = null
+let pace = paceByMood[props.mood] ?? 0.45
 let uColors: (WebGLUniformLocation | null)[] = []
 let time = 0
 let energy = 0
 let targetEnergy = 0
-let lastColorRead = -Infinity
+let idleAt = 0
+let accentObserver: MutationObserver | null = null
 let accentKey = ''
 let visible = true
 let resizeObserver: ResizeObserver | null = null
 let intersectionObserver: IntersectionObserver | null = null
-const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
 /** ~30fps: the sweep is slow, and every frame shades the whole panel. */
 const FRAME_MS = 33
-/** Base animation speed (vue-bits `speed`); the sweep runs at half of it. */
-const SPEED = 0.5
+const SPEED = 0.42
+const IDLE_MS = 18000
 
-/** Called by the page with the current music energy (0..1). */
-function setEnergy(e: number) {
-    targetEnergy = Math.min(1, Math.max(0, e))
+function onSpectrum(levels: Float32Array) {
+    let energy = 0
+    for (let i = 0; i < levels.length; i++) energy += levels[i] * (i < 5 ? 0.14 : 0.027)
+    targetEnergy = Math.min(1, energy)
 }
-defineExpose({ setEnergy })
 
 function hslToRgb(h: number, s: number, l: number): [number, number, number] {
     s /= 100
@@ -138,7 +117,7 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
     return [f(0), f(8), f(4)]
 }
 
-/** Three palette stops from the live accent: deep base, light tint, near white. */
+/** Neighboring hues from the cover, with a pale highlight for the peaks. */
 function applyAccentColors() {
     if (!gl) return
     const style = document.documentElement.style
@@ -149,13 +128,14 @@ function applyAccentColors() {
     const key = `${h.toFixed(1)}:${s.toFixed(1)}`
     if (key === accentKey) return
     accentKey = key
-    const sat = Math.min(100, Math.max(s, 8) * 1.35)
+    const sat = Math.min(96, Math.max(s, 8) * 1.6)
     const stops = [
-        hslToRgb(h, sat, 52),
-        hslToRgb((h + 28) % 360, Math.min(100, sat * 0.9), 80),
+        hslToRgb((h + 344) % 360, sat, 58),
+        hslToRgb((h + 32) % 360, sat, 64),
         hslToRgb(h, Math.min(sat, 30), 96),
     ]
     stops.forEach((c, i) => gl!.uniform3f(uColors[i], c[0], c[1], c[2]))
+    if (!loop.running) draw()
 }
 
 function resize() {
@@ -176,6 +156,7 @@ function resize() {
 
 function draw() {
     if (!gl) return
+    gl.uniform1f(uPace, pace)
     gl.uniform1f(uTime, time)
     gl.uniform1f(uEnergy, energy)
     gl.clear(gl.COLOR_BUFFER_BIT)
@@ -186,25 +167,35 @@ const loop = frameLoop((now, frameDt) => {
     const dt = Math.min(frameDt || FRAME_MS, 100)
     const steps = dt / (1000 / 60)
     energy += (targetEnergy - energy) * (1 - Math.pow(0.88, steps))
-    time += dt / 1000 * SPEED * (1 + energy * 1.4)
-    if (now - lastColorRead > 200) {
-        lastColorRead = now
-        applyAccentColors()
-    }
+    pace += ((paceByMood[props.mood] ?? 0.45) - pace) * (1 - Math.exp(-dt / 380))
+    time += dt / 1000 * SPEED * (0.65 + pace + energy * 1.4)
     draw()
-}, FRAME_MS)
+    if (!isPlaying.value && now > idleAt) return false
+}, () => energy > 0.01 ? FRAME_MS : 60)
 
 function start() {
-    if (loop.running || reducedMotion || !gl || !visible || document.hidden) return
+    if (reducedMotion.matches || !prog || !visible || document.hidden) return
+    idleAt = performance.now() + IDLE_MS
+    if (isPlaying.value) spectrum.start(onSpectrum)
+    else spectrum.stop()
     loop.start()
+}
+
+watch([isPlaying, () => props.mood], start)
+
+function onActivity() {
+    if (isPlaying.value) return
+    if (!loop.running) start()
+    else idleAt = performance.now() + IDLE_MS
 }
 
 function stop() {
     loop.stop()
+    spectrum.stop()
 }
 
 function onVisibility() {
-    if (document.hidden) stop()
+    if (document.hidden || reducedMotion.matches) stop()
     else start()
 }
 
@@ -247,6 +238,7 @@ onMounted(() => {
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
 
     uRes = gl.getUniformLocation(prog, 'iResolution')
+    uPace = gl.getUniformLocation(prog, 'uPace')
     uTime = gl.getUniformLocation(prog, 'iTime')
     uEnergy = gl.getUniformLocation(prog, 'uEnergy')
     uColors = ['uColor1', 'uColor2', 'uColor3'].map(n => gl!.getUniformLocation(prog!, n))
@@ -254,6 +246,9 @@ onMounted(() => {
 
     time = 1.2
     applyAccentColors()
+    accentObserver = new MutationObserver(applyAccentColors)
+    accentObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+    window.addEventListener('pointermove', onActivity)
 
     resizeObserver = new ResizeObserver(resize)
     resizeObserver.observe(canvas)
@@ -265,14 +260,18 @@ onMounted(() => {
         else stop()
     })
     intersectionObserver.observe(canvas)
+    reducedMotion.addEventListener('change', onVisibility)
     document.addEventListener('visibilitychange', onVisibility)
     start()
 })
 
 onUnmounted(() => {
     stop()
+    window.removeEventListener('pointermove', onActivity)
+    accentObserver?.disconnect()
     resizeObserver?.disconnect()
     intersectionObserver?.disconnect()
+    reducedMotion.removeEventListener('change', onVisibility)
     document.removeEventListener('visibilitychange', onVisibility)
     gl?.getExtension('WEBGL_lose_context')?.loseContext()
     gl = null

@@ -122,7 +122,7 @@ function onTriggerLeave() { scheduleHide() }
 function onTooltipEnter() { clearHide() }
 function onTooltipLeave() { scheduleHide() }
 
-function openArtist(name: string, e: MouseEvent) {
+function openArtist(name: string, e: Event) {
     e.stopPropagation()
     showTooltip.value = false
     teardownScrollHandler()
@@ -143,7 +143,8 @@ onUnmounted(() => {
             <template v-for="(p, i) in parts" :key="i">
                 <span
                     v-if="p.type === 'artist'"
-                    class="ta-link"
+                    class="ta-link" role="link" tabindex="0"
+                    @keydown.enter="openArtist(p.text, $event)"
                     @click="openArtist(p.text, $event)"
                     @mousedown.stop
                 >{{ p.text }}</span><span
@@ -190,7 +191,8 @@ onUnmounted(() => {
     color: inherit;
     transition: color var(--duration-hover) var(--ease-smooth);
 }
-.ta-link:hover {
+.ta-link:focus-visible { text-decoration: underline; }
+.ta-link:focus-visible, .ta-link:hover {
     color: hsla(0, 0%, 100%, 1);
 }
 .ta-sep {

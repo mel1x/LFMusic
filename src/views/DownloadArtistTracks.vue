@@ -16,7 +16,7 @@ import { useVirtualScroll } from '../composables/useVirtualScroll'
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
-const { artistTracks } = useDownloads()
+const { artistDetail, cachedArtist, artistCatalog } = useDownloads()
 
 const ROW_HEIGHT = 64
 const ROW_GAP = 2
@@ -33,6 +33,10 @@ const artistName = computed(() => {
 
 const tracks = ref<ExternalSearchTrack[]>([])
 const loading = ref(true)
+const more = ref(true)
+const loadingMore = ref(false)
+const PAGE_SIZE = 32
+let catalog: ReturnType<typeof artistCatalog> | undefined
 const failed = ref(false)
 let seq = 0
 
@@ -62,23 +66,61 @@ async function load(id: number) {
     const mySeq = ++seq
     resetScroll()
     tracks.value = []
-    failed.value = false
+    catalog = undefined
     loading.value = true
-    if (!Number.isFinite(id)) { loading.value = false; failed.value = true; return }
+    loadingMore.value = false
+    more.value = true
+    failed.value = false
     try {
-        const catalog = await artistTracks(id)
-        if (mySeq === seq) tracks.value = catalog.map(track => ({ ...track }))
-    } catch (e) {
-        console.error('Ошибка загрузки треков исполнителя:', e)
+        const profile = Number.isFinite(id) && (cachedArtist(id) ?? await artistDetail(id))
+        if (mySeq !== seq) return
+        if (!profile) { failed.value = true; return }
+        catalog = artistCatalog(profile)
+        // Once complete we can rank globally. Never reorder rows during scrolling.
+        if (catalog.complete) {
+            tracks.value = [...catalog.tracks].sort((a, b) => b.rank - a.rank)
+            more.value = false
+        } else {
+            await appendPage()
+        }
+    } catch (error) {
         if (mySeq === seq) failed.value = true
+        console.error(error)
     } finally {
         if (mySeq === seq) loading.value = false
     }
 }
 
+async function appendPage() {
+    const source = catalog
+    if (!source || !more.value || loadingMore.value) return
+    const mySeq = seq
+    loadingMore.value = true
+    failed.value = false
+    try {
+        // A batch may contain only duplicates or unrelated credits.
+        while (source.tracks.length <= tracks.value.length && !source.complete) {
+            await source.next()
+            if (mySeq !== seq) return
+        }
+        const start = tracks.value.length
+        tracks.value.push(...source.tracks.slice(start, start + PAGE_SIZE))
+        more.value = !source.complete || tracks.value.length < source.tracks.length
+    } catch (error) {
+        if (mySeq === seq) failed.value = true
+        console.error(error)
+    } finally {
+        if (mySeq === seq) loadingMore.value = false
+    }
+}
+
+watch([paddingBottom, loading, loadingMore, () => tracks.value.length], () => {
+    if (!loading.value && !failed.value && paddingBottom.value <= ROW_STRIDE * 4) void appendPage()
+}, { flush: 'post' })
+
 const showStickyHeader = computed(() => scrollY.value > 140)
 function scrollToTop() {
-    pageEl.value?.scrollTo({ top: 0, behavior: 'smooth' })
+    pageEl.value?.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' })
 }
 
 watch(artistId, (id) => { void load(id) })
@@ -122,7 +164,7 @@ const { confirmTrack, confirmMessage, confirmRedownload } = useRedownloadConfirm
 
         <LoadingSpinner v-if="loading" />
 
-        <div v-else-if="failed || tracks.length === 0" class="emptyState">
+        <div v-else-if="tracks.length === 0" class="emptyState">
             <div class="emptyIcon"><DownloadIcon width="20" height="20" /></div>
             <div class="emptyText">{{ failed ? t('downloads.artistTracksLoadError') : t('downloads.artistTracksEmpty') }}</div>
             <button v-if="failed" type="button" class="retryBtn" @click="load(artistId)">{{ t('downloads.action.retry') }}</button>
@@ -140,6 +182,14 @@ const { confirmTrack, confirmMessage, confirmRedownload } = useRedownloadConfirm
                 :style="{ height: ROW_HEIGHT + 'px', marginBottom: ROW_GAP + 'px' }"
                 @redownload="confirmTrack = $event"
             />
+        </div>
+
+        <div v-if="tracks.length && (failed || loadingMore)" class="pageStatus" role="status">
+            <template v-if="failed">
+                {{ t('downloads.moreError') }}
+                <button type="button" class="retryBtn" @click="appendPage">{{ t('downloads.action.retry') }}</button>
+            </template>
+            <span v-else>{{ t('downloads.searchLoading') }}</span>
         </div>
 
         <ConfirmModal
@@ -323,6 +373,14 @@ const { confirmTrack, confirmMessage, confirmRedownload } = useRedownloadConfirm
     flex-direction: column;
     flex-shrink: 0;
     overflow-anchor: none;
+}
+.pageStatus {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 16px;
+    color: hsla(0, 0%, 100%, 0.72);
 }
 .retryBtn {
     height: 32px;

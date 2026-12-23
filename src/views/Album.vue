@@ -937,10 +937,10 @@ body.lfmusic-phone .badge + .badge::before {
     display: none;
 }
 .trackCover {
-    width: 38px;
-    height: 38px;
+    width: 42px;
+    height: 42px;
     background-color: #202020;
-    border-radius: 6px;
+    border-radius: 9px;
     overflow: hidden;
     flex-shrink: 0;
 }
@@ -954,14 +954,14 @@ body.lfmusic-phone .badge + .badge::before {
 .trackInfo {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
     flex: 1;
     min-width: 0;
 }
 .trackName {
     user-select: none;
     font-size: 14px;
-    font-weight: 500;
+    font-weight: 600;
     color: hsla(0, 0%, 100%, 0.94);
     white-space: nowrap;
     overflow: hidden;
@@ -969,7 +969,7 @@ body.lfmusic-phone .badge + .badge::before {
 }
 .trackArtist {
     user-select: none;
-    font-size: 12px;
+    font-size: 13px;
     color: hsla(0, 0%, 100%, 0.4);
     white-space: nowrap;
     overflow: hidden;

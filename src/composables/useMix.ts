@@ -1,19 +1,6 @@
 import { ref, watch } from "vue";
 
-export interface Mood {
-  id: string;
-  label: string;
-  desc: string;
-  short_desc: string;
-}
-
-export const moods: Mood[] = [
-  { id: "mix", label: "Любое", desc: "Бесконечный поток из вашей библиотеки, собранный под ваш вкус.", short_desc: "Поток под ваш вкус" },
-  { id: "energetic", label: "Бодрое", desc: "Заряжающие энергией треки, чтобы держать высокий темп.", short_desc: "Заряд энергии и темп" },
-  { id: "relax", label: "Спокойное", desc: "Расслабряющая музыка для отдыха и концентрации.", short_desc: "Для отдыха и концентрации" },
-  { id: "dance", label: "Танцевальное", desc: "Ритмичный танцевальный поток с высокой подачей.", short_desc: "Ритмичный бит и движение" },
-  { id: "melancholic", label: "Грустное", desc: "Меланхоличные треки для задумчивого настроения.", short_desc: "Задумчивые и мягкие треки" },
-];
+export const moodIds = ["mix", "energetic", "relax", "dance", "melancholic"] as const;
 
 export type Familiarity = "fresh" | "balanced" | "favorite";
 
@@ -35,7 +22,7 @@ interface PersistedMixSettings {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw) as PersistedMixSettings;
-    if (typeof parsed.mood === "string" && moods.some(m => m.id === parsed.mood)) {
+    if (typeof parsed.mood === "string" && moodIds.some(id => id === parsed.mood)) {
       selectedMood.value = parsed.mood;
     }
     if (parsed.familiarity === "fresh" || parsed.familiarity === "balanced" || parsed.familiarity === "favorite") {

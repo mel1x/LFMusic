@@ -85,6 +85,11 @@ function openSearch() {
         transition: background-color var(--duration-hover) var(--ease-smooth), -webkit-backdrop-filter var(--duration-hover) var(--ease-smooth), backdrop-filter var(--duration-hover) var(--ease-smooth), box-shadow var(--duration-hover) var(--ease-smooth);
     }
 
+    /* A translated page already starts below the system safe area. */
+    [data-page-moving] .mobileScrollHeader {
+        top: 0;
+    }
+
     .mobileScrollHeader.scrolled {
         background: hsla(var(--accent-h), min(var(--accent-s), 42%), 10%, 0.72);
         -webkit-backdrop-filter: blur(18px);

@@ -49,7 +49,7 @@ export const settingsCategories: SettingsCategory[] = [
         desc: 'Порядок треков в альбомах и аватарки исполнителей из открытых сервисов',
         group: 'Музыка',
         icon: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
-        settingKeys: ['external_album_order', 'external_supplement_missing', 'external_track_covers', 'external_artist_avatars'],
+        settingKeys: ['external_album_order', 'external_supplement_missing', 'external_track_covers', 'external_artist_avatars', 'download_discovery'],
         extra: ['Папка для скачивания', 'Компоненты', 'Cookies', 'Прокси'],
     },
     {
@@ -74,6 +74,7 @@ export interface SettingsSearchEntry {
 /** Flat list of every searchable setting, in page order. */
 export const settingsSearchIndex: SettingsSearchEntry[] = settingsCategories.flatMap(c => [
     ...c.settingKeys.flatMap(k => {
+        if (import.meta.env.PROD && k === 'dev_mode') return []
         const item = settingItems.find(i => i.key === k)
         return item ? [{ category: c.id, title: item.label as string, detail: item.description as string }] : []
     }),

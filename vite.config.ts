@@ -5,17 +5,17 @@ import { fileURLToPath } from "node:url";
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 
-export default defineConfig(async () => ({
+export default defineConfig(async ({ command }) => ({
   plugins: [vue()],
 
   resolve: {
-    alias: [
+    alias: command === "serve" ? [
       // App invokes go through a wrapper that dev mode can hook (src/utils/tauriCore.ts).
       {
         find: /^@tauri-apps\/api\/core$/,
         replacement: fileURLToPath(new URL("./src/utils/tauriCore.ts", import.meta.url)),
       },
-    ],
+    ] : [],
   },
 
   build: {

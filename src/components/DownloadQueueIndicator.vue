@@ -10,11 +10,11 @@ import { useI18n } from '../composables/useI18n'
 
 const { t } = useI18n()
 const router = useRouter()
-const { queue, activeCount, cancel, retry, clearFinished, cancelAll, stageText } = useDownloads()
+const { queue, activeCount, batch, cancel, retry, clearFinished, cancelAll, stageText } = useDownloads()
 
 function openDownloads(e?: MouseEvent) {
     ;(e?.currentTarget as HTMLElement | undefined)?.blur()
-    void router.push('/downloads')
+    void router.push('/downloads/queue')
 }
 
 const STAGE_ORDER: Record<DownloadItem['stage'], number> = {
@@ -26,20 +26,10 @@ const items = computed(() =>
 const failedCount = computed(() => queue.value.filter(i => i.stage === 'error').length)
 const finishedCount = computed(() => queue.value.filter(i => i.stage === 'done' || i.stage === 'error').length)
 
-const overall = computed(() => {
-    const list = queue.value.filter(i => i.stage !== 'error')
-    if (list.length === 0) return 0
-    const sum = list.reduce((acc, i) => acc + i.progress, 0)
-    return sum / list.length
-})
 const RING = 2 * Math.PI * 10.5
-const ringOffset = computed(() => RING * (1 - overall.value))
+const ringOffset = computed(() => RING * (1 - batch.value.pct / 100))
 
-const summary = computed(() => {
-    const total = queue.value.filter(i => i.stage !== 'error').length
-    const done = queue.value.filter(i => i.stage === 'done').length
-    return t('downloads.queue.summary', { done, total })
-})
+const summary = computed(() => t('downloads.queue.summary', { done: batch.value.done, total: batch.value.total }))
 
 function isActive(i: DownloadItem) {
     return i.stage !== 'done' && i.stage !== 'error'

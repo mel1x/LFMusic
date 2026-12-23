@@ -21,6 +21,7 @@ import VolumeMinIcon from '../Icons/VolumeMinIcon.vue';
 import VolumeZeroIcon from '../Icons/VolumeZeroIcon.vue';
 import FullscreenIcon from '../Icons/FullscreenIcon.vue';
 
+import { useI18n } from '../../composables/useI18n';
 import { usePlayer, type TrackMetadata } from '../../composables/usePlayer';
 import { usePlayerUi } from '../../composables/usePlayerUi';
 import { useLyrics } from '../../composables/useLyrics';
@@ -31,6 +32,7 @@ import { useSoundFx } from '../../composables/useSoundFx';
 import { useSleepTimer } from '../../composables/useSleepTimer';
 import { useEqualizer } from '../../composables/useEqualizer';
 
+const { t } = useI18n();
 const soundMenuAnchor = ref<DOMRect | null>(null);
 const { fx: soundFx, load: loadSoundFx } = useSoundFx();
 const { mode: sleepMode } = useSleepTimer();
@@ -356,7 +358,7 @@ function onMoveToTop(track: TrackMetadata) {
         </div>
         <input
             type="range"
-            class="progress-slider"
+            class="progress-slider" :aria-label="t('player.seek')"
             min="0"
             :max="durationSecs || 0"
             step="0.1"
@@ -376,7 +378,7 @@ function onMoveToTop(track: TrackMetadata) {
         <div class="botPart" @click="onPlayerSurfaceClick">
             <div class="trackInfo">
                 <div class="coverWrapper">
-                    <button class="fullscreenBtn" @click.stop="openFullscreen"><FullscreenIcon /></button>
+                    <button class="fullscreenBtn" :aria-label="t('player.fullscreen')" @click.stop="openFullscreen"><FullscreenIcon /></button>
                     <img
                         v-if="currentCoverArt"
                         :src="currentCoverArt"
@@ -389,7 +391,7 @@ function onMoveToTop(track: TrackMetadata) {
                 <div class="trackTitle" v-if="currentTrack">
                     <div class="topLine">
                         <div v-truncate:top class="trackName">{{ trackTitle }}</div>
-                        <button class="moreBtn" @mousedown.stop="openPlayerTrackMenu($event)" @click.stop><MoreIcon /></button>
+                        <button class="moreBtn" :aria-label="t('player.menu')" @mousedown.stop="openPlayerTrackMenu($event)" @click.stop="!$event.detail && openPlayerTrackMenu($event)"><MoreIcon /></button>
                     </div>
                     <div class="artistName"><TrackArtists :artist="currentTrack.artist" tooltipPlacement="top" /></div>
                 </div>
@@ -401,7 +403,8 @@ function onMoveToTop(track: TrackMetadata) {
             </div>
             <div class="controls" @click.stop>
                 <button
-                    class="shuffleBtn"
+                    class="shuffleBtn" :aria-label="t('player.shuffle')"
+                    :aria-pressed="shuffled"
                     :class="{ active: shuffled }"
                     :disabled="!currentTrack"
                     @click="() => {
@@ -412,29 +415,30 @@ function onMoveToTop(track: TrackMetadata) {
                     <ShuffleIcon />
                 </button>
                 <button
-                    class="prevBtn"
+                    class="prevBtn" :aria-label="t('player.previousTrack')"
                     :disabled="!currentTrack"
                     @click="playPrev()"
                 >
                     <PrevIcon />
                 </button>
                 <button
-                    class="playBtn"
+                    class="playBtn" :aria-label="t(isPlaying ? 'player.pause' : 'player.play')"
                     @click="togglePlayPause"
                     :disabled="isStopped && !isLoading"
-                                        >
+                >
                     <PauseIcon v-if="isPlaying" />
                     <PlayIcon style="margin-left:2px;" v-else />
                 </button>
                 <button
-                    class="nextBtn"
+                    class="nextBtn" :aria-label="t('player.nextTrack')"
                     :disabled="!currentTrack"
                     @click="playNext()"
                 >
                     <NextIcon />
                 </button>
                 <button
-                    class="repeatBtn"
+                    class="repeatBtn" :aria-label="t('player.repeat')"
+                    :aria-pressed="repeatMode === 'track'"
                     :class="{ active: repeatMode === 'track' }"
                     :disabled="!currentTrack"
                     @click="() => {
@@ -449,13 +453,13 @@ function onMoveToTop(track: TrackMetadata) {
             <div class="additionalControls" @click.stop>
                 <button
                     v-if="currentTrack"
-                    class="lyricsBtn"
+                    class="lyricsBtn" :aria-label="t('player.lyrics')"
                     :disabled="!hasLyrics"
                     @click.stop="openLyricsFullscreen"
                 >
                     <LyricsIcon />
                 </button>
-                <div v-if="currentTrack" class="queueList lfi-host" @click.stop="openQueueFullscreen"><ListIcon /></div>
+                <button v-if="currentTrack" class="queueList lfi-host" :aria-label="t('player.queue')" @click.stop="openQueueFullscreen"><ListIcon /></button>
                 <button
                     class="soundBtn"
                     :class="{ active: soundActive, open: !!soundMenuAnchor }"
@@ -488,7 +492,7 @@ function onMoveToTop(track: TrackMetadata) {
                 >
                     <div class="volumeSliderPopup" :style="{ '--vol': volume }">
                         <div
-                            class="volumeSlider"
+                            class="volumeSlider" :aria-label="t('player.volume')"
                             role="slider"
                             tabindex="0"
                             aria-orientation="vertical"
@@ -566,6 +570,7 @@ function onMoveToTop(track: TrackMetadata) {
     opacity: 0;
     transition: opacity 0.3s var(--ease-smooth);
 }
+.progress-slider:focus-visible::-webkit-slider-thumb,
 .progress-slider:hover::-webkit-slider-thumb {
     opacity: 1;
 }
@@ -577,14 +582,14 @@ function onMoveToTop(track: TrackMetadata) {
     width: 100%;
     height: 104px;
     border-radius: 14px;
-    background-color: hsla(var(--player-accent-h), min(var(--player-accent-s), 60%), var(--player-accent-l), 1);
+    background-color: hsl(var(--player-accent-h), min(var(--player-accent-s), 45%), clamp(15%, var(--player-accent-l), 20%));
     transition: var(--duration-hover) var(--ease-smooth);
 }
 .progress-bar-bg {
     height: 4px;
     width: 100%;
     background-color: hsla(0, 0%, 100%, 0.12);
-    opacity: 0;
+    opacity: .5;
     transition: opacity 0.3s var(--ease-smooth);
 }
 .progress-bar-fill {
@@ -593,8 +598,8 @@ function onMoveToTop(track: TrackMetadata) {
     left: 0;
     height: 4px;
     width: 0px;
-    background-color: hsla(0, 0%, 100%, 0.65);
-    opacity: 0;
+    background-color: hsl(var(--player-accent-h), min(var(--player-accent-s), 78%), 78%);
+    opacity: .8;
     transition: opacity 0.3s var(--ease-smooth);
 }
 .progress-bg {
@@ -604,11 +609,12 @@ function onMoveToTop(track: TrackMetadata) {
     height: 104px;
     width: 0%;
     z-index: 2;
-    background-color: hsla(0, 0%, 100%, 0.11);
+    background-color: hsla(0, 0%, 100%, 0.07);
 }
 .playerControlsWrapper:hover .progress-bar-bg {
     opacity: 1;
 }
+.progress-slider:focus-visible ~ .playerControls .progress-bar-fill,
 .playerControlsWrapper:hover .progress-bar-fill {
     opacity: 1;
 }
@@ -630,7 +636,7 @@ function onMoveToTop(track: TrackMetadata) {
     display: flex;
     flex-direction: row;
     align-items: center;
-    gap: 0.5rem;
+    gap: 12px;
     flex: 1;
     min-width: 0;
     max-width: 300px;
@@ -678,21 +684,23 @@ function onMoveToTop(track: TrackMetadata) {
 .coverWrapper:hover .trackCover {
     filter: brightness(0.7);
 }
+.fullscreenBtn:focus-visible,
 .coverWrapper:hover .fullscreenBtn {
     opacity: 1;
 }
 .trackTitle {
+    min-width: 0;
     margin-top: -6px;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 3px;
 }
 .topLine {
     display: flex;
     flex-direction: row;
     align-items: center;
     gap: 8px;
-    max-width: 200px;
+    max-width: 100%;
     width: 200px;
     white-space: nowrap;
     overflow: hidden;
@@ -702,7 +710,7 @@ function onMoveToTop(track: TrackMetadata) {
     user-select: none;
     cursor: default;
     font-size: 15px;
-    font-weight: 500;
+    font-weight: 600;
     color: #fff;
     white-space: nowrap;
     overflow: hidden;
@@ -726,16 +734,16 @@ function onMoveToTop(track: TrackMetadata) {
     }
 }
 .artistName {
-    max-width: 200px;
+    max-width: 100%;
     width: max-content;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     user-select: none;
     cursor: default;
-    font-size: 15px;
+    font-size: 13px;
     font-weight: 500;
-    color: hsla(0, 0%, 100%, 0.5);
+    color: hsla(0, 0%, 100%, 0.7);
     transition: var(--duration-hover);
 
     &:hover {
@@ -752,7 +760,7 @@ function onMoveToTop(track: TrackMetadata) {
 .shuffleBtn {
     padding: 8px;
     background: transparent;
-    color: hsla(0, 0%, 100%, 0.5);
+    color: hsla(0, 0%, 100%, 0.65);
     cursor: pointer;
     margin-right: 8px;
     transition: var(--duration-hover);
@@ -772,7 +780,7 @@ function onMoveToTop(track: TrackMetadata) {
     cursor: pointer;
     padding: 8px;
     background-color: transparent;
-    color: hsla(0, 0%, 100%, 0.5);
+    color: hsla(0, 0%, 100%, 0.65);
     transition: var(--duration-hover);
 
     &:hover {
@@ -790,13 +798,13 @@ function onMoveToTop(track: TrackMetadata) {
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
     border-radius: 50%;
     background-color: #ffffff;
     transition: transform .2s var(--icon-ease);
     transform-origin: center;
-    color: hsla(var(--player-accent-h), min(var(--player-accent-s), 60%), var(--player-accent-l), 1);
+    color: hsl(var(--player-accent-h), min(var(--player-accent-s), 45%), clamp(15%, var(--player-accent-l), 20%));
     transform: translateZ(0);
     will-change: transform;
     backface-visibility: hidden;
@@ -816,7 +824,7 @@ function onMoveToTop(track: TrackMetadata) {
     cursor: pointer;
     padding: 8px;
     background-color: transparent;
-    color: hsla(0, 0%, 100%, 0.5);
+    color: hsla(0, 0%, 100%, 0.65);
     transition: var(--duration-hover);
 
     &:hover {
@@ -830,7 +838,7 @@ function onMoveToTop(track: TrackMetadata) {
 .repeatBtn {
     padding: 8px;
     background: transparent;
-    color: hsla(0, 0%, 100%, 0.5);
+    color: hsla(0, 0%, 100%, 0.65);
     cursor: pointer;
     margin-left: 8px;
     transition: var(--duration-hover);
@@ -864,7 +872,7 @@ function onMoveToTop(track: TrackMetadata) {
     margin-right: -8px;
     padding: 8px;
     background: transparent;
-    color: hsla(0, 0%, 100%, 0.5);
+    color: hsla(0, 0%, 100%, 0.65);
     cursor: pointer;
     transition: var(--duration-hover);
 
@@ -883,7 +891,7 @@ function onMoveToTop(track: TrackMetadata) {
     border: none;
     border-radius: 10px;
     background: transparent;
-    color: hsla(0, 0%, 100%, 0.5);
+    color: hsla(0, 0%, 100%, 0.65);
     cursor: pointer;
     transition: color var(--duration-hover) var(--ease-smooth), background-color var(--duration-hover) var(--ease-smooth);
 
@@ -899,11 +907,12 @@ function onMoveToTop(track: TrackMetadata) {
     }
 }
 .queueList {
+    display: flex;
     margin-top: -1px;
     cursor: pointer;
     padding: 8px;
     background: transparent;
-    color: hsla(0, 0%, 100%, 0.5);
+    color: hsla(0, 0%, 100%, 0.65);
     transition: var(--duration-hover);
 
     &:hover {
@@ -915,7 +924,7 @@ function onMoveToTop(track: TrackMetadata) {
     cursor: default;
     font-size: 15px;
     font-weight: 600;
-    color: hsla(0, 0%, 100%, 0.5);
+    color: hsla(0, 0%, 100%, 0.65);
     transition: var(--duration-hover);
     position: relative;
 
@@ -983,6 +992,7 @@ function onMoveToTop(track: TrackMetadata) {
     cursor: pointer;
 }
 .volumeIconWrap span {
+    font-variant-numeric: tabular-nums;
     font-size: 14px;
     font-weight: 600;
     min-width: 38.5px;
@@ -1091,6 +1101,27 @@ function onMoveToTop(track: TrackMetadata) {
     }
 }
 
+.playerControlsWrapper button:focus-visible {
+    color: #fff;
+    background-color: hsla(0, 0%, 100%, .16);
+    border-radius: 999px;
+}
+.playerControlsWrapper .fullscreenBtn:focus-visible,
+.playerControlsWrapper .playBtn:focus-visible {
+    color: var(--dark-bg);
+    background-color: hsl(var(--player-accent-h), min(var(--player-accent-s), 78%), 78%);
+}
+@media (min-width: 769px) and (max-width: 950px) {
+    .trackInfo { padding-right: 10px; }
+    .additionalControls { gap: 12px; margin-right: 6px; }
+    .volumeControl { padding-inline: 2px; }
+    .shuffleBtn, .repeatBtn { margin-inline: 0; }
+}
+@media (min-width: 769px) and (max-width: 850px) {
+    .additionalControls { gap: 10px; }
+    .volumeIconWrap span { display: none; }
+    .shuffleBtn, .prevBtn, .nextBtn, .repeatBtn { padding-inline: 6px; }
+}
 .peekCard {
     display: none;
 }

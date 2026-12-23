@@ -10,12 +10,12 @@ import { useDownloads, type ExternalSearchAlbum } from '../composables/useDownlo
 import { useI18n } from '../composables/useI18n'
 import { tracksCountText } from '../utils/format'
 
-const props = defineProps<{ album: ExternalSearchAlbum }>()
+const props = defineProps<{ album: ExternalSearchAlbum; releaseDate?: string }>()
 const emit = defineEmits<{ (e: 'open'): void; (e: 'download'): void }>()
 
 const { t } = useI18n()
 const router = useRouter()
-const { albumDetail, enqueue, ytdlpMissing } = useDownloads()
+const { albumDetail, enqueue, notQueued, ytdlpMissing } = useDownloads()
 
 const busy = ref(false)
 const queued = ref(false)
@@ -24,17 +24,14 @@ function openAlbum() {
     emit('open')
     router.push(`/downloads/album/${props.album.id}`)
 }
-function openArtist() {
-    if (props.album.artist_id != null) router.push(`/downloads/artist/${props.album.artist_id}`)
-}
-
 async function downloadAlbum() {
     if (busy.value || queued.value || ytdlpMissing.value) return
     emit('download')
     busy.value = true
     try {
         const detail = await albumDetail(props.album.id)
-        const pending = detail?.tracks.filter(tr => !tr.in_library) ?? []
+        if (!detail?.tracks.length) return
+        const pending = notQueued(detail.tracks)
         if (pending.length > 0) await enqueue(pending)
         queued.value = true
     } catch (err) {
@@ -48,9 +45,13 @@ async function downloadAlbum() {
 <template>
     <div class="albumCard" @click="openAlbum">
         <div class="coverWrap">
-            <CoverImage class="cover" :src="album.cover_url" :fallback="defaultCover" />
+            <button type="button" class="coverLink" :aria-label="album.title" @click.stop="openAlbum">
+                <CoverImage class="cover" :src="album.cover_url" :fallback="defaultCover" />
+            </button>
             <button
+                type="button"
                 class="fab"
+                :aria-label="(queued ? t('downloads.albumQueued') : t('downloads.downloadAll')) + ' ' + album.title"
                 :class="{ busy, queued }"
                 :disabled="busy || queued || ytdlpMissing"
                 v-tooltip="queued ? t('downloads.albumQueued') : t('downloads.downloadAll')"
@@ -63,8 +64,12 @@ async function downloadAlbum() {
         </div>
         <div v-truncate class="cardTitle">{{ album.title }}</div>
         <div class="cardSub">
-            <span v-truncate class="subArtist" :class="{ clickable: album.artist_id != null }" @click.stop="openArtist">{{ album.artist }}</span>
-            <span v-if="album.nb_tracks" class="subCount">{{ tracksCountText(album.nb_tracks) }}</span>
+            <RouterLink v-if="album.artist_id != null" v-truncate class="subArtist clickable"
+                :to="{ path: '/downloads/artist/' + album.artist_id, state: { artistName: album.artist } }"
+                @click.stop>{{ album.artist }}</RouterLink>
+            <span v-else v-truncate class="subArtist">{{ album.artist }}</span>
+            <span v-if="releaseDate" class="subCount">{{ releaseDate }}</span>
+            <span v-else-if="album.nb_tracks" class="subCount">{{ tracksCountText(album.nb_tracks) }}</span>
         </div>
     </div>
 </template>
@@ -89,6 +94,8 @@ async function downloadAlbum() {
     background-color: #202020;
     margin-bottom: 6px;
 }
+.coverLink { display: block; width: 100%; height: 100%; padding: 0; background: transparent; cursor: pointer; }
+.coverLink:focus-visible .cover { filter: brightness(0.7); }
 .cover {
     width: 100%;
     height: 100%;
@@ -113,6 +120,7 @@ async function downloadAlbum() {
     transition: opacity var(--duration-hover) var(--ease-smooth), transform .2s cubic-bezier(0.34, 1.56, 0.64, 1), background-color var(--duration-hover) var(--ease-smooth);
 }
 .albumCard:hover .fab,
+.albumCard:focus-within .fab,
 .fab.busy,
 .fab.queued {
     opacity: 1;
@@ -156,7 +164,8 @@ async function downloadAlbum() {
     color: hsla(0, 0%, 100%, 0.45);
     white-space: nowrap;
 }
-.subArtist { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.subArtist { color: inherit; text-decoration: none; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.subArtist:focus-visible { text-decoration: underline; color: white; }
 .subArtist.clickable:hover { color: hsla(0, 0%, 100%, 0.9); }
 .subCount { flex-shrink: 0; }
 .subCount::before {

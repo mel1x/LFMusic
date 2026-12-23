@@ -1609,6 +1609,7 @@ fn save_settings(
     settings::save(&state.1, &state.0)
 }
 
+#[cfg(debug_assertions)]
 #[derive(serde::Serialize)]
 struct DevInfo {
     version: String,
@@ -1618,6 +1619,7 @@ struct DevInfo {
     data_dir: String,
 }
 
+#[cfg(debug_assertions)]
 #[tauri::command]
 fn dev_info(app: tauri::AppHandle, state: State<SettingsState>) -> Result<DevInfo, String> {
     Ok(DevInfo {
@@ -1629,6 +1631,7 @@ fn dev_info(app: tauri::AppHandle, state: State<SettingsState>) -> Result<DevInf
     })
 }
 
+#[cfg(debug_assertions)]
 #[tauri::command]
 fn dev_open_data_dir(app: tauri::AppHandle, state: State<SettingsState>) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
@@ -1638,6 +1641,7 @@ fn dev_open_data_dir(app: tauri::AppHandle, state: State<SettingsState>) -> Resu
         .map_err(|e| e.to_string())
 }
 
+#[cfg(debug_assertions)]
 #[tauri::command]
 fn dev_open_devtools(window: tauri::WebviewWindow) {
     window.open_devtools();
@@ -1875,6 +1879,54 @@ fn discord_clear_presence() {
     discord_rpc::clear_presence();
 }
 
+fn check_discovery_enabled(app: &tauri::AppHandle) -> Result<(), String> {
+    let settings = app.state::<SettingsState>();
+    let state = settings.lock()?;
+    if cfg!(target_os = "android")
+        || !settings::option_bool(&state.0, "show_downloads_page", false)
+        || !settings::option_bool(&state.0, "download_discovery", true)
+    {
+        return Err("Download discovery is disabled".into());
+    }
+    Ok(())
+}
+
+// A single and its album release should not both be recommended as new music.
+fn filter_discovery_tracks(app: &tauri::AppHandle, tracks: &mut Vec<external::ExternalSearchTrack>) {
+    mark_in_library(app, tracks.iter_mut().map(|t| {
+        (t.artist.as_str(), t.title.as_str(), None, &mut t.in_library)
+    }));
+    tracks.retain(|t| !t.in_library);
+}
+
+#[tauri::command]
+async fn downloads_discover_artist(
+    app: tauri::AppHandle,
+    name: String,
+) -> Result<external::discovery::ArtistDiscovery, String> {
+    run_blocking(move || {
+        check_discovery_enabled(&app)?;
+        let mut result = external::discovery::for_artist(&name)?;
+        filter_discovery_tracks(&app, &mut result.tracks);
+        Ok(result)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn downloads_discover_tracks(
+    app: tauri::AppHandle,
+    artist_id: u64,
+) -> Result<Vec<external::ExternalSearchTrack>, String> {
+    run_blocking(move || {
+        check_discovery_enabled(&app)?;
+        let mut tracks = external::discovery::top_tracks(artist_id)?;
+        filter_discovery_tracks(&app, &mut tracks);
+        Ok(tracks)
+    })
+    .await
+}
+
 /// Paginated catalog search (Deezer, iTunes fill-in); marks `in_library`.
 #[tauri::command]
 async fn downloads_search(
@@ -1892,7 +1944,7 @@ async fn downloads_search(
             title.as_deref(),
             index.unwrap_or(0),
             limit.unwrap_or(30),
-        );
+        )?;
         mark_in_library(
             &app,
             page.tracks
@@ -1997,12 +2049,13 @@ async fn downloads_artist(
 async fn downloads_artist_tracks(
     app: tauri::AppHandle,
     artist_id: u64,
-) -> Result<Vec<external::ExternalSearchTrack>, String> {
+    releases: Vec<external::DeezerRelease>,
+) -> Result<Vec<external::ArtistRecording>, String> {
     run_blocking(move || {
-        let mut tracks = external::artist_tracks(artist_id)?;
+        let mut tracks = external::artist_tracks(artist_id, &releases)?;
         mark_in_library(
             &app,
-            tracks.iter_mut()
+            tracks.iter_mut().map(|item| &mut item.track)
                 .map(|t| (t.artist.as_str(), t.title.as_str(), t.album.as_deref(), &mut t.in_library)),
         );
         Ok(tracks)
@@ -2238,7 +2291,7 @@ pub fn run() {
             drop(player);
             player_state.write().expect("Lock error").set_fx_settings(app_settings.fx_settings.clone());
 
-            let dev_mode = settings::option_bool(&app_settings, "dev_mode", false);
+            let dev_mode = cfg!(debug_assertions) && settings::option_bool(&app_settings, "dev_mode", false);
 
             // Must be managed before code below calls app.state::<SettingsState>().
             app.manage(SettingsState(Mutex::new((
@@ -2371,6 +2424,8 @@ pub fn run() {
             external_track_cover,
             external_load_cached_artist_images,
             external_prepare,
+            downloads_discover_artist,
+            downloads_discover_tracks,
             downloads_search,
             downloads_resolve_link,
             downloads_album,
@@ -2417,8 +2472,11 @@ pub fn run() {
             enhance_set_device,
             get_settings,
             save_settings,
+            #[cfg(debug_assertions)]
             dev_info,
+            #[cfg(debug_assertions)]
             dev_open_data_dir,
+            #[cfg(debug_assertions)]
             dev_open_devtools,
             restart_app,
             updater::update_check,
