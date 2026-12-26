@@ -1093,6 +1093,9 @@ function openQfCoverMenu(e: MouseEvent) {
     cursor: pointer;
     transition: color var(--duration-hover), background var(--duration-hover), transform var(--duration-hover);
 }
+.qf-side-btn:not(.active):not(:hover):enabled {
+    opacity: 0.55;
+}
 .qf-side-btn:hover {
     color: #fff;
     background: hsla(var(--accent-h), min(var(--accent-s), 70%), calc(var(--accent-l) * 1.15), 1);
@@ -1649,7 +1652,7 @@ function openQfCoverMenu(e: MouseEvent) {
         height: 40px !important;
         border-radius: 50% !important;
         background: transparent !important;
-        color: hsla(0, 0%, 100%, 0.5) !important;
+        color: hsla(0, 0%, 100%, 0.35) !important;
         display: flex !important;
         align-items: center !important;
         justify-content: center !important;

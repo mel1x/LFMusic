@@ -96,9 +96,7 @@ onUnmounted(() => document.removeEventListener('keydown', onKeydown));
   border-radius: 26px;
   overflow: hidden;
   background: hsl(var(--hc-h), min(var(--hc-s), 30%), 9%);
-  box-shadow:
-    0 24px 64px rgba(0, 0, 0, 0.5),
-    inset 0 0 0 1px hsla(var(--hc-h), 60%, 75%, 0.09);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
   user-select: none;
 }
 

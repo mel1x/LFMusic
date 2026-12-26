@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -14,33 +14,23 @@ use super::{ErrorKind, JobError};
 /// Where to look for a catalog track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
+    YouTubeMusic,
     YouTube,
     SoundCloud,
+    Bandcamp,
+    Bilibili,
 }
 
 impl Source {
     pub fn label(self) -> &'static str {
         match self {
+            Source::YouTubeMusic => "YouTube Music",
             Source::YouTube => "YouTube",
             Source::SoundCloud => "SoundCloud",
+            Source::Bandcamp => "Bandcamp",
+            Source::Bilibili => "Bilibili",
         }
     }
-}
-
-/// Network/auth options shared by every invocation.
-#[derive(Debug, Clone, Default)]
-pub struct NetOptions {
-    /// `None` = let yt-dlp use system/env proxy, `Some("")` = direct, `Some(url)` = explicit.
-    pub proxy: Option<String>,
-    pub cookies: Option<Cookies>,
-}
-
-#[derive(Debug, Clone)]
-pub enum Cookies {
-    /// `--cookies-from-browser <name>`
-    Browser(String),
-    /// `--cookies <netscape file>`
-    File(PathBuf),
 }
 
 /// Cancellation handle for one job: the running process (if any) and a flag.
@@ -107,7 +97,7 @@ pub fn kill_tree(pid: u32) {
     }
 }
 
-fn base_command(tools: &Resolved, net: &NetOptions) -> std::process::Command {
+fn base_command(tools: &Resolved) -> std::process::Command {
     let mut cmd = tools::command(&tools.ytdlp);
     cmd.args([
         "--ignore-config",
@@ -126,18 +116,6 @@ fn base_command(tools: &Resolved, net: &NetOptions) -> std::process::Command {
     if let Some(deno) = &tools.deno {
         cmd.arg("--js-runtimes")
             .arg(format!("deno:{}", tools::path_arg(deno)));
-    }
-    if let Some(p) = &net.proxy {
-        cmd.arg("--proxy").arg(p);
-    }
-    match &net.cookies {
-        Some(Cookies::Browser(name)) => {
-            cmd.arg("--cookies-from-browser").arg(name);
-        }
-        Some(Cookies::File(path)) => {
-            cmd.arg("--cookies").arg(path);
-        }
-        None => {}
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -217,33 +195,226 @@ fn str_field(v: &Value, keys: &[&str]) -> Option<String> {
         .map(str::to_string)
 }
 
+fn encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => {
+                out.push('%');
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                out.push(HEX[(byte >> 4) as usize] as char);
+                out.push(HEX[(byte & 0x0F) as usize] as char);
+            }
+        }
+    }
+    out
+}
+
+fn http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .tls_backend_preconfigured(crate::util::http_tls())
+            .user_agent("Mozilla/5.0 (compatible; LFMusic/1.2)")
+            .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(6))
+            .build()
+            .expect("Failed to build HTTP client")
+    })
+}
+
+fn normalize_bandcamp_track_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    // Bandcamp's fuzzysearch endpoint sometimes duplicates the origin prefix.
+    let start = trimmed
+        .rfind("https://")
+        .or_else(|| trimmed.rfind("http://"))
+        .unwrap_or(0);
+    let url = &trimmed[start..];
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return None;
+    }
+    let rest = url.split_once("://")?.1;
+    let (host, path) = rest.split_once('/')?;
+    if !host.ends_with(".bandcamp.com") || !path.starts_with("track/") {
+        return None;
+    }
+    let clean = url.split(['?', '#']).next().unwrap_or(url);
+    Some(clean.replacen("http://", "https://", 1))
+}
+
+fn parse_bandcamp_autocomplete(body: &Value, count: usize) -> Vec<String> {
+    let Some(items) = body.get("results").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut urls = Vec::new();
+    for item in items {
+        if item.get("type").and_then(Value::as_str) != Some("t") {
+            continue;
+        }
+        let Some(raw_url) = item.get("url").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(url) = normalize_bandcamp_track_url(raw_url) else {
+            continue;
+        };
+        if !urls.contains(&url) {
+            urls.push(url);
+        }
+        if urls.len() >= count {
+            break;
+        }
+    }
+    urls
+}
+
 fn entry_url(v: &Value) -> Option<String> {
-    str_field(v, &["webpage_url", "original_url", "url"]).filter(|u| u.starts_with("http"))
+    if let Some(url) = str_field(v, &["webpage_url", "original_url", "url"])
+        .filter(|u| u.starts_with("http"))
+    {
+        return Some(url);
+    }
+    if str_field(v, &["ie_key", "extractor_key"])
+        .is_some_and(|k| k.eq_ignore_ascii_case("bilibili"))
+        && let Some(id) = str_field(v, &["id"])
+    {
+        return Some(format!("https://www.bilibili.com/video/{}", id));
+    }
+    None
+}
+
+fn entry_uploader(v: &Value) -> String {
+    if let Some(s) = str_field(v, &["channel", "uploader", "artist"]) {
+        return s;
+    }
+    v.get("artists")
+        .and_then(Value::as_array)
+        .and_then(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
+
+fn is_preview_entry(v: &Value) -> bool {
+    if v.get("is_preview").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    if let Some(formats) = v.get("formats").and_then(Value::as_array)
+        && !formats.is_empty()
+    {
+        let has_non_preview = formats.iter().any(|f| {
+            let id = f
+                .get("format_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let note = f
+                .get("format_note")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            !id.contains("preview") && !note.contains("preview")
+        });
+        if !has_non_preview {
+            return true;
+        }
+    }
+    false
 }
 
 fn entry_to_candidate(v: &Value) -> Option<Candidate> {
     Some(Candidate {
         url: entry_url(v)?,
         title: str_field(v, &["title"])?,
-        uploader: str_field(v, &["channel", "uploader", "artist"]).unwrap_or_default(),
+        uploader: entry_uploader(v),
         duration_secs: v.get("duration").and_then(Value::as_f64),
     })
 }
 
-/// YouTube uses --flat-playlist (one search page request, no bot-walled player endpoint);
-/// SoundCloud flat entries lack durations, so they are fully extracted.
+fn search_bandcamp(
+    tools: &Resolved,
+    query: &str,
+    count: u32,
+    control: &Control,
+    on_wait: Option<&mut dyn FnMut()>,
+) -> Result<Vec<Candidate>, JobError> {
+    control.check()?;
+    let api_url = format!(
+        "https://bandcamp.com/api/fuzzysearch/1/app_autocomplete?q={}&param_with_locations=false",
+        encode_query(query)
+    );
+    let resp = http_client()
+        .get(&api_url)
+        .send()
+        .map_err(|e| JobError::new(ErrorKind::Network, format!("Bandcamp search failed: {}", e)))?;
+    if !resp.status().is_success() {
+        return Err(JobError::new(
+            ErrorKind::Network,
+            format!("Bandcamp HTTP {}", resp.status().as_u16()),
+        ));
+    }
+    let body: Value = resp
+        .json()
+        .map_err(|e| JobError::new(ErrorKind::Unknown, format!("Bandcamp JSON error: {}", e)))?;
+    let urls = parse_bandcamp_autocomplete(&body, count as usize);
+    if urls.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut cmd = base_command(tools);
+    cmd.args(["--dump-json", "--ignore-errors", "--no-playlist", "--"]);
+    for url in &urls {
+        cmd.arg(url);
+    }
+    let mut child = spawn(cmd, control)?;
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
+    let status = finish(child, control, on_wait)?;
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    let found: Vec<Candidate> = stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .filter(|v| !is_preview_entry(v))
+        .filter_map(|v| entry_to_candidate(&v))
+        .collect();
+    if found.is_empty() && !status.success() {
+        return Err(classify(&stderr));
+    }
+    Ok(found)
+}
+
+/// YouTube/YouTube Music/Bilibili use --flat-playlist; SoundCloud flat entries lack durations,
+/// and Bandcamp searches via fuzzysearch JSON before probing track URLs with yt-dlp.
 pub fn search(
     tools: &Resolved,
-    net: &NetOptions,
     source: Source,
     query: &str,
     count: u32,
     control: &Control,
     on_wait: Option<&mut dyn FnMut()>,
 ) -> Result<Vec<Candidate>, JobError> {
-    let mut cmd = base_command(tools, net);
+    if source == Source::Bandcamp {
+        return search_bandcamp(tools, query, count, control, on_wait);
+    }
+    let mut cmd = base_command(tools);
     cmd.arg("--dump-json").arg("--ignore-errors");
     match source {
+        Source::YouTubeMusic => {
+            cmd.arg("--flat-playlist")
+                .arg("--playlist-end")
+                .arg(count.to_string())
+                .arg(format!(
+                    "https://music.youtube.com/search?q={}#songs",
+                    encode_query(query)
+                ));
+        }
         Source::YouTube => {
             cmd.arg("--flat-playlist")
                 .arg(format!("ytsearch{}:{}", count, query));
@@ -251,6 +422,11 @@ pub fn search(
         Source::SoundCloud => {
             cmd.arg(format!("scsearch{}:{}", count, query));
         }
+        Source::Bilibili => {
+            cmd.arg("--flat-playlist")
+                .arg(format!("bilisearch{}:{}", count, query));
+        }
+        Source::Bandcamp => unreachable!(),
     }
     // --ignore-errors exits non-zero if any entry failed: keep whatever parsed.
     let mut child = spawn(cmd, control)?;
@@ -268,6 +444,173 @@ pub fn search(
         return Err(classify(&stderr));
     }
     Ok(found)
+}
+
+pub(super) fn is_bandcamp_full_candidate(target: &super::Target<'_>, cand: &Candidate) -> bool {
+    let Some(got) = cand.duration_secs.filter(|s| *s > 0.0) else {
+        return false;
+    };
+    match target.duration_secs.filter(|d| *d > 0) {
+        Some(want) => preview_duration_ok(Some(f64::from(want)), got),
+        None => true,
+    }
+}
+
+fn preview_duration_ok(expected: Option<f64>, actual: f64) -> bool {
+    if actual <= 0.0 {
+        return false;
+    }
+    match expected.filter(|secs| *secs > 0.0) {
+        Some(secs) => {
+            let tol = if secs > 45.0 { 10.0 } else { 5.0 };
+            (secs - actual).abs() <= tol
+        }
+        None => true,
+    }
+}
+
+fn clear_preview_outputs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("original.") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn download_preview(
+    tools: &Resolved,
+    url: &str,
+    dir: &Path,
+    control: &Control,
+) -> Result<PathBuf, JobError> {
+    let mut cmd = base_command(tools);
+    cmd.args([
+        "--no-playlist",
+        "--no-part",
+        "--max-filesize",
+        "64M",
+        "-f",
+        PREVIEW_FORMAT_SELECTOR,
+        "--print",
+        "after_move:filepath",
+        "-o",
+    ])
+    .arg(dir.join("original.%(ext)s"));
+    if let Some(ff) = &tools.ffmpeg
+        && let Some(parent) = ff.parent().filter(|p| !p.as_os_str().is_empty())
+    {
+        cmd.arg("--ffmpeg-location").arg(parent);
+    }
+    cmd.arg("--").arg(url);
+    let stdout = run_capture(cmd, control)?;
+    let reported = stdout
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(PathBuf::from);
+    reported
+        .filter(|file| file.parent() == Some(dir) && file.is_file())
+        .ok_or_else(|| JobError::new(ErrorKind::NotFound, "Original unavailable"))
+}
+
+pub(super) fn verify_audio_duration(file: &Path, expected: Option<f64>, strict: bool) -> bool {
+    use lofty::file::AudioFile;
+    match lofty::read_from_path(file) {
+        Ok(tagged) => preview_duration_ok(expected, tagged.properties().duration().as_secs_f64()),
+        Err(_) => {
+            if strict {
+                return false;
+            }
+            let ext = file
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase);
+            matches!(ext.as_deref(), Some("webm" | "mkv"))
+        }
+    }
+}
+
+/// Finds and downloads a full preview track using the same sources and ranking as normal downloads.
+pub(super) fn preview_original(
+    tools: &Resolved,
+    target: &super::Target<'_>,
+    dir: &Path,
+    control: &Control,
+) -> Result<(PathBuf, String, String), JobError> {
+    let query = format!("{} - {}", target.artist, target.title);
+    let mut failure: Option<JobError> = None;
+
+    for source in super::SOURCES {
+        control.check()?;
+        let candidates = match search(tools, source, &query, 8, control, None) {
+            Ok(c) => c,
+            Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
+            Err(e) => {
+                let fatal = matches!(e.kind, ErrorKind::Cookies | ErrorKind::ToolMissing);
+                super::keep_most_actionable(&mut failure, e);
+                if fatal {
+                    break;
+                }
+                continue;
+            }
+        };
+        let ranked: Vec<Candidate> = super::matching::rank(target, &candidates)
+            .into_iter()
+            .filter(|c| source != Source::Bandcamp || is_bandcamp_full_candidate(target, c))
+            .take(super::CANDIDATES_PER_SOURCE)
+            .cloned()
+            .collect();
+        if ranked.is_empty() {
+            super::keep_most_actionable(
+                &mut failure,
+                JobError::new(ErrorKind::NotFound, "No matching original"),
+            );
+            continue;
+        }
+        for cand in ranked {
+            control.check()?;
+            clear_preview_outputs(dir);
+            match download_preview(tools, &cand.url, dir, control) {
+                Ok(file) => {
+                    let expected = target.duration_secs.map(f64::from).or(cand.duration_secs);
+                    let strict = source == Source::Bandcamp;
+                    if verify_audio_duration(&file, expected, strict) {
+                        return Ok((file, source.label().into(), cand.url));
+                    }
+                    let _ = std::fs::remove_file(&file);
+                    super::keep_most_actionable(
+                        &mut failure,
+                        JobError::new(ErrorKind::NotFound, "Incomplete preview"),
+                    );
+                }
+                Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
+                Err(e) => {
+                    clear_preview_outputs(dir);
+                    let next_candidate = e.kind.try_next_candidate();
+                    let fatal = matches!(
+                        e.kind,
+                        ErrorKind::Cookies | ErrorKind::Disk | ErrorKind::ToolMissing
+                    );
+                    super::keep_most_actionable(&mut failure, e);
+                    if fatal {
+                        return Err(
+                            failure.unwrap_or_else(|| JobError::new(ErrorKind::Unknown, "Error"))
+                        );
+                    }
+                    if !next_candidate {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Err(failure.unwrap_or_else(|| JobError::new(ErrorKind::NotFound, "No matching original")))
 }
 
 /// Metadata for one entry behind a pasted link.
@@ -363,11 +706,10 @@ fn entry_to_link(v: &Value) -> Option<LinkEntry> {
 /// Probes a link without downloading.
 pub fn probe_link(
     tools: &Resolved,
-    net: &NetOptions,
     url: &str,
     control: &Control,
 ) -> Result<(Option<String>, Vec<LinkEntry>), JobError> {
-    let mut cmd = base_command(tools, net);
+    let mut cmd = base_command(tools);
     cmd.args(["--dump-single-json", "--flat-playlist", "--playlist-end", "300"])
         .arg(url);
     let stdout = run_capture(cmd, control)?;
@@ -394,6 +736,11 @@ pub struct Progress {
 /// Formats the player can decode as-is (symphonia: no Opus).
 const FORMAT_SELECTOR: &str = "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio[ext=mp3]/\
                                bestaudio[acodec=vorbis]/bestaudio/best";
+/// Same preference order as `FORMAT_SELECTOR`, excluding 30s preview streams.
+const PREVIEW_FORMAT_SELECTOR: &str =
+    "bestaudio[ext=m4a][format_id!*=preview]/bestaudio[acodec^=mp4a][format_id!*=preview]/\
+     bestaudio[ext=mp3][format_id!*=preview]/bestaudio[acodec=vorbis][format_id!*=preview]/\
+     bestaudio[format_id!*=preview]/best[format_id!*=preview]";
 
 const PROGRESS_TAG: &str = "[lfm-progress]";
 const FILE_TAG: &str = "[lfm-file]";
@@ -424,13 +771,12 @@ fn parse_progress(line: &str) -> Option<Progress> {
 /// Downloads `url`'s audio into `dir` (an empty per-job folder) and returns the produced file.
 pub fn download(
     tools: &Resolved,
-    net: &NetOptions,
     url: &str,
     dir: &Path,
     control: &Control,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<PathBuf, JobError> {
-    let mut cmd = base_command(tools, net);
+    let mut cmd = base_command(tools);
     cmd.args(["--no-playlist", "--no-mtime", "--newline", "--progress", "--no-part"])
         .arg("--progress-template")
         .arg(format!(
@@ -596,6 +942,95 @@ pub fn classify(stderr: &str) -> JobError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_duration_rejects_short_clips_and_allows_small_drift() {
+        assert!(!preview_duration_ok(Some(180.0), 0.0));
+        assert!(!preview_duration_ok(Some(180.0), 30.0));
+        assert!(preview_duration_ok(Some(180.0), 186.0));
+        assert!(!preview_duration_ok(Some(35.0), 29.0));
+        assert!(preview_duration_ok(Some(35.0), 33.0));
+        assert!(preview_duration_ok(None, 120.0));
+    }
+
+    #[test]
+    fn encodes_search_queries() {
+        assert_eq!(
+            encode_query("Daft Punk - Get Lucky & More"),
+            "Daft%20Punk%20-%20Get%20Lucky%20%26%20More"
+        );
+        assert_eq!(encode_query("кино"), "%D0%BA%D0%B8%D0%BD%D0%BE");
+    }
+
+    #[test]
+    fn parses_bandcamp_autocomplete_tracks_and_fixes_duplicated_urls() {
+        let body = serde_json::json!({
+            "results": [
+                {
+                    "type": "a",
+                    "url": "https://artist.bandcamp.com/album/demo"
+                },
+                {
+                    "type": "t",
+                    "url": "https://artist.bandcamp.comhttps://artist.bandcamp.com/track/song?search_item_id=1"
+                },
+                {
+                    "type": "t",
+                    "url": "https://artist.bandcamp.com/track/song"
+                },
+                {
+                    "type": "t",
+                    "url": "https://example.com/track/other"
+                }
+            ]
+        });
+        assert_eq!(
+            parse_bandcamp_autocomplete(&body, 5),
+            vec!["https://artist.bandcamp.com/track/song"]
+        );
+    }
+
+    #[test]
+    fn bandcamp_requires_matching_full_duration_and_non_preview_formats() {
+        let target = super::super::Target {
+            title: "Song",
+            artist: "Artist",
+            duration_secs: Some(200),
+        };
+        let short = Candidate {
+            url: "https://artist.bandcamp.com/track/song".into(),
+            title: "Song".into(),
+            uploader: "Artist".into(),
+            duration_secs: Some(90.0),
+        };
+        let missing = Candidate { duration_secs: None, ..short.clone() };
+        let full = Candidate { duration_secs: Some(202.0), ..short.clone() };
+        assert!(!is_bandcamp_full_candidate(&target, &short));
+        assert!(!is_bandcamp_full_candidate(&target, &missing));
+        assert!(is_bandcamp_full_candidate(&target, &full));
+
+        let preview_entry = serde_json::json!({
+            "formats": [{"format_id": "mp3-preview", "format_note": "preview"}]
+        });
+        let full_entry = serde_json::json!({
+            "formats": [{"format_id": "mp3-128"}]
+        });
+        assert!(is_preview_entry(&preview_entry));
+        assert!(!is_preview_entry(&full_entry));
+    }
+
+    #[test]
+    fn builds_bilibili_url_and_reads_ytm_artists_array() {
+        let v = serde_json::json!({
+            "ie_key": "BiliBili",
+            "id": "BV1xx411c7mD",
+            "title": "Song",
+            "artists": ["Main Artist", "Guest"]
+        });
+        let c = entry_to_candidate(&v).unwrap();
+        assert_eq!(c.url, "https://www.bilibili.com/video/BV1xx411c7mD");
+        assert_eq!(c.uploader, "Main Artist");
+    }
 
     #[test]
     fn classifies_common_failures() {

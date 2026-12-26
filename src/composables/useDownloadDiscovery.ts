@@ -180,7 +180,7 @@ export function useDownloadDiscovery() {
         }
     }
 
-    watch([enabled, () => catalogCount.value > 0], () => { void refresh() }, { immediate: true })
+    watch([enabled, catalogCount], () => { void refresh() }, { immediate: true })
     onUnmounted(() => { generation++ })
     return { enabled, loading, failed, cold, hasContent, releases, artists, tracks, more, offset, nextTracks, refresh }
 }

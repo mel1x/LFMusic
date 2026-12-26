@@ -43,6 +43,14 @@ body:not(.lfmusic-phone) .ctx-submenu-list .ctx-item:hover:not(:disabled) > svg:
   color: #fff;
 }
 
+body:not(.lfmusic-phone) .ctx-submenu-list .ctx-item.playlist-remove > svg:first-child {
+  color: #fff;
+}
+body:not(.lfmusic-phone) .ctx-submenu-list .ctx-item.playlist-remove:hover:not(:disabled),
+body:not(.lfmusic-phone) .ctx-submenu-list .ctx-item.playlist-remove:hover:not(:disabled) > svg:first-child {
+  color: #ff6464;
+}
+
 body:not(.lfmusic-phone) .ctx-menu .ctx-item-danger,
 body:not(.lfmusic-phone) .ctx-menu .ctx-item-danger:hover {
   color: hsl(2, 75%, 74%);

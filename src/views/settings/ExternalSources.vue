@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { onMounted, computed, ref, watch } from 'vue';
+import { onMounted, computed, ref } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useSettings, type SettingKey } from '../../composables/useSettings';
-import { useDownloads, type ProxyMode, type CookiesMode } from '../../composables/useDownloads';
+import { useDownloads } from '../../composables/useDownloads';
 import { useI18n } from '../../composables/useI18n';
 import { isAndroidRuntime } from '../../composables/usePlatform';
 import SettingsShell from '../../components/SettingsShell.vue';
@@ -28,14 +28,14 @@ const {
 
 const isAndroid = isAndroidRuntime();
 
-const externalKeys: SettingKey[] = ['external_album_order', 'external_supplement_missing', 'external_track_covers', 'external_artist_avatars', 'show_downloads_page'];
+const externalKeys: SettingKey[] = ['external_album_order', 'external_supplement_missing', 'external_complete_artists', 'external_track_covers', 'external_artist_avatars', 'show_downloads_page'];
 const externalItems = computed(() => {
     const keys: SettingKey[] = [...externalKeys];
     if (settings.value.show_downloads_page && !isAndroid) keys.push('download_discovery');
     return keys.map(key => settingItems.find(i => i.key === key)!);
 });
 
-const networkSourceKeys: SettingKey[] = ['external_album_order', 'external_supplement_missing', 'external_track_covers', 'external_artist_avatars'];
+const networkSourceKeys: SettingKey[] = ['external_album_order', 'external_supplement_missing', 'external_complete_artists', 'external_track_covers', 'external_artist_avatars'];
 
 async function toggle(key: SettingKey) {
     settings.value[key] = !settings.value[key];
@@ -107,53 +107,6 @@ async function toggleAutoUpdate() {
     try { await saveSettings({ auto_update: !dlSettings.value.auto_update }); } catch (e) { toolError.value = String(e); }
 }
 
-const cookieModes = computed<{ key: CookiesMode; label: string }[]>(() => [
-    { key: 'none', label: t('downloads.cookies.modeNone') },
-    { key: 'browser', label: t('downloads.cookies.modeBrowser') },
-    { key: 'file', label: t('downloads.cookies.modeFile') },
-]);
-const cookieIndex = computed(() => Math.max(0, cookieModes.value.findIndex(m => m.key === dlSettings.value.cookies_mode)));
-const isMac = navigator.userAgent.includes('Mac');
-const browsers = computed(() => {
-    const list = ['firefox', 'chrome', 'edge', 'brave', 'opera', 'vivaldi', 'chromium'];
-    if (isMac) list.push('safari');
-    return list;
-});
-const BROWSER_LABELS: Record<string, string> = {
-    firefox: 'Firefox', chrome: 'Chrome', edge: 'Edge', brave: 'Brave', opera: 'Opera',
-    vivaldi: 'Vivaldi', chromium: 'Chromium', safari: 'Safari',
-};
-const cookieError = ref<string | null>(null);
-
-async function setCookieMode(mode: CookiesMode) {
-    if (mode === dlSettings.value.cookies_mode) return;
-    cookieError.value = null;
-    if (mode === 'file' && !dlSettings.value.cookies_file) {
-        await pickCookieFile();
-        return;
-    }
-    try { await saveSettings({ cookies_mode: mode }); } catch (e) { cookieError.value = String(e); }
-}
-async function setBrowser(name: string) {
-    cookieError.value = null;
-    try { await saveSettings({ cookies_browser: name }); } catch (e) { cookieError.value = String(e); }
-}
-async function pickCookieFile() {
-    cookieError.value = null;
-    try {
-        const res = await open({ multiple: false, directory: false, filters: [{ name: 'cookies.txt', extensions: ['txt'] }] });
-        const path = typeof res === 'string' ? res : null;
-        if (!path) return;
-        await saveSettings({ cookies_mode: 'file', cookies_file: path });
-    } catch (e) {
-        cookieError.value = String(e);
-    }
-}
-const cookieFileName = computed(() => {
-    const f = dlSettings.value.cookies_file;
-    return f ? f.split(/[\\/]/).pop() : t('downloads.cookies.noFile');
-});
-
 const folderBusy = ref(false);
 const folderFellBack = ref(false);
 const folderError = ref<string | null>(null);
@@ -208,55 +161,6 @@ async function openDownloadFolder() {
     } catch (e) {
         console.error('Не удалось открыть папку:', e);
     }
-}
-
-const proxyModeOptions = computed<{ key: ProxyMode; label: string }[]>(() => [
-    { key: 'system', label: t('downloads.proxy.modeSystem') },
-    { key: 'none', label: t('downloads.proxy.modeNone') },
-    { key: 'custom', label: t('downloads.proxy.modeCustom') },
-]);
-const proxyIndex = computed(() =>
-    Math.max(0, proxyModeOptions.value.findIndex(m => m.key === dlSettings.value.proxy_mode)),
-);
-const proxyUrlInput = ref(dlSettings.value.proxy_url);
-const proxyError = ref<string | null>(null);
-watch(() => dlSettings.value.proxy_url, (v) => { proxyUrlInput.value = v; });
-
-const proxyHint = computed(() => {
-    switch (dlSettings.value.proxy_mode) {
-        case 'none': return t('downloads.proxy.noneHint');
-        case 'custom': return t('downloads.proxy.customHint');
-        default: return t('downloads.proxy.systemHint');
-    }
-});
-
-function isValidProxyUrl(u: string): boolean {
-    return /^(socks(5h?|4a?)|https?):\/\/\S+/i.test(u.trim());
-}
-
-async function applyProxy(mode: ProxyMode, url: string) {
-    proxyError.value = null;
-    const u = url.trim();
-    if (mode === 'custom' && u && !isValidProxyUrl(u)) {
-        proxyError.value = t('downloads.proxy.invalidUrl');
-        return;
-    }
-    try {
-        await saveSettings({ proxy_mode: mode, proxy_url: mode === 'custom' ? u : dlSettings.value.proxy_url });
-    } catch (e) {
-        proxyError.value = String(e);
-    }
-}
-
-function selectProxyMode(mode: ProxyMode) {
-    if (mode === dlSettings.value.proxy_mode) return;
-    void applyProxy(mode, mode === 'custom' ? proxyUrlInput.value : '');
-}
-
-function saveCustomUrl() {
-    if (dlSettings.value.proxy_mode !== 'custom') return;
-    if (proxyUrlInput.value.trim() === dlSettings.value.proxy_url) return;
-    void applyProxy('custom', proxyUrlInput.value);
 }
 
 onMounted(async () => {
@@ -407,91 +311,7 @@ onMounted(async () => {
                         />
                     </div>
                 </div>
-
-                <div class="panelDivider"></div>
-
-                <div class="panelSection cookiesSection">
-                    <h3 class="subTitle">{{ t('downloads.cookies.sectionTitle') }}</h3>
-                    <p class="subDesc">{{ t('downloads.cookies.desc') }}</p>
-                    <div class="proxySeg cookieSeg" role="radiogroup" :style="{ '--seg-i': cookieIndex }">
-                        <span class="segThumb" aria-hidden="true"></span>
-                        <button
-                            v-for="m in cookieModes"
-                            :key="m.key"
-                            type="button"
-                            class="proxySegBtn"
-                            :class="{ active: dlSettings.cookies_mode === m.key }"
-                            :aria-pressed="dlSettings.cookies_mode === m.key"
-                            @click="setCookieMode(m.key)"
-                        ><span>{{ m.label }}</span></button>
-                    </div>
-                    <Transition name="noteSlide" mode="out-in">
-                        <div v-if="dlSettings.cookies_mode === 'browser'" key="browser" class="cookieDetail">
-                            <div class="browserChips">
-                                <button
-                                    v-for="b in browsers"
-                                    :key="b"
-                                    class="browserChip"
-                                    :class="{ active: dlSettings.cookies_browser === b }"
-                                    @click="setBrowser(b)"
-                                >{{ BROWSER_LABELS[b] }}</button>
-                            </div>
-                            <p class="proxyHint">{{ t('downloads.cookies.browserHint') }}</p>
-                        </div>
-                        <div v-else-if="dlSettings.cookies_mode === 'file'" key="file" class="cookieDetail">
-                            <div class="cookieFileRow">
-                                <span class="cookieFileName" v-truncate>{{ cookieFileName }}</span>
-                                <button class="actBtn ghost" @click="pickCookieFile">{{ t('downloads.cookies.pickFile') }}</button>
-                            </div>
-                            <p class="proxyHint">{{ t('downloads.cookies.fileHint') }}</p>
-                        </div>
-                    </Transition>
-                    <Transition name="noteSlide">
-                        <p v-if="cookieError" class="dlWarn">{{ cookieError }}</p>
-                    </Transition>
-                </div>
             </div>
-
-            <h2 class="sectionTitle">{{ t('downloads.proxy.sectionTitle') }}</h2>
-            <div class="dlProxy">
-                <p class="dlProxyDesc">{{ t('downloads.proxy.desc') }}</p>
-                <div class="proxySeg" role="radiogroup" :style="{ '--seg-i': proxyIndex }">
-                    <span class="segThumb" aria-hidden="true"></span>
-                    <button
-                        v-for="m in proxyModeOptions"
-                        :key="m.key"
-                        type="button"
-                        class="proxySegBtn"
-                        :class="{ active: dlSettings.proxy_mode === m.key }"
-                        :aria-pressed="dlSettings.proxy_mode === m.key"
-                        @click="selectProxyMode(m.key)"
-                    >
-                        <span>{{ m.label }}</span>
-                    </button>
-                </div>
-                <div class="proxyCustomWrap" :class="{ open: dlSettings.proxy_mode === 'custom' }" :inert="dlSettings.proxy_mode !== 'custom'">
-                    <div class="proxyCustomInner">
-                        <input
-                            class="proxyInput"
-                            type="text"
-                            :placeholder="t('downloads.proxy.customPlaceholder')"
-                            v-model="proxyUrlInput"
-                            spellcheck="false"
-                            autocapitalize="off"
-                            autocomplete="off"
-                            @blur="saveCustomUrl"
-                            @keydown.enter="saveCustomUrl"
-                        />
-                    </div>
-                </div>
-                <Transition name="hintFade" mode="out-in">
-                    <p class="proxyHint" :key="dlSettings.proxy_mode">{{ proxyHint }}</p>
-                </Transition>
-                <Transition name="noteSlide">
-                    <p v-if="proxyError" class="dlWarn">{{ proxyError }}</p>
-                </Transition>
-            </div>
-
             <p class="regionNote">{{ t('downloads.vpnNote') }}</p>
         </div>
         </Transition>
@@ -651,109 +471,6 @@ onMounted(async () => {
     gap: 8px;
 }
 
-.dlProxy {
-    max-width: 800px;
-    width: 100%;
-}
-.dlProxyDesc {
-    margin: 0 0 14px;
-    font-size: 12.5px;
-    font-weight: 500;
-    line-height: 1.5;
-    color: hsla(var(--accent-h), calc(var(--accent-s) * 0.4), 80%, 0.5);
-}
-.proxySeg {
-    position: relative;
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 2px;
-    padding: 3px;
-    width: min(100%, 340px);
-    border-radius: 16px;
-    background-color: var(--dark-bg);
-    box-shadow: inset 0 0 0 1px hsla(0, 0%, 100%, 0.06);
-}
-.segThumb {
-    position: absolute;
-    top: 3px;
-    bottom: 3px;
-    left: 3px;
-    width: calc((100% - 6px - 4px) / 3);
-    border-radius: 13px;
-    background-color: hsla(0, 0%, 100%, 0.09);
-    transform: translateX(calc(var(--seg-i, 0) * (100% + 2px)));
-    transition: transform .26s var(--ease-smooth);
-    will-change: transform;
-}
-.proxySegBtn {
-    user-select: none;
-    position: relative;
-    z-index: 1;
-    height: 28px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0 10px;
-    border-radius: 13px;
-    background-color: transparent;
-    color: hsla(var(--accent-h), calc(var(--accent-s) * 0.35), 84%, 0.58);
-    font-size: 13px;
-    font-weight: 600;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: color var(--duration-hover) var(--ease-smooth);
-}
-.proxySegBtn:hover {
-    color: hsla(0, 0%, 100%, 0.82);
-}
-.proxySegBtn.active {
-    color: #ffffff;
-}
-.proxyCustomWrap {
-    display: grid;
-    grid-template-rows: 0fr;
-    transition: grid-template-rows .3s var(--ease-smooth);
-}
-.proxyCustomWrap.open {
-    grid-template-rows: 1fr;
-}
-.proxyCustomInner {
-    overflow: hidden;
-    min-height: 0;
-    opacity: 0;
-    transform: translateY(-4px);
-    transition: opacity var(--duration-hover) var(--ease-smooth), transform .3s var(--ease-smooth);
-}
-.proxyCustomWrap.open .proxyCustomInner {
-    opacity: 1;
-    transform: none;
-}
-.proxyInput {
-    width: 100%;
-    max-width: 420px;
-    margin-top: 12px;
-    padding: 10px 16px;
-    border-radius: 999px;
-    border: none;
-    background: hsla(0, 0%, 100%, 0.04);
-    box-shadow: inset 0 0 0 1px hsla(0, 0%, 100%, 0);
-    color: hsla(0, 0%, 100%, 0.92);
-    font-family: "JetBrains Mono", "SF Mono", ui-monospace, "Cascadia Code", Consolas, monospace;
-    font-size: 13px;
-    outline: none;
-    transition: background-color var(--duration-hover) var(--ease-smooth), box-shadow var(--duration-hover) var(--ease-smooth);
-}
-.proxyInput:focus {
-    background: hsla(0, 0%, 100%, 0.07);
-    box-shadow: inset 0 0 0 1px hsla(var(--accent-h), var(--accent-s), 70%, 0.35);
-}
-.proxyHint {
-    margin: 10px 0 0;
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 1.45;
-    color: hsla(var(--accent-h), calc(var(--accent-s) * 0.4), 80%, 0.42);
-}
 .hintFade-enter-active,
 .hintFade-leave-active {
     transition: opacity .14s var(--ease-smooth);
@@ -1137,7 +854,6 @@ onMounted(async () => {
     .settingsBlock,
     .sectionTitle,
     .dlFolder,
-    .dlProxy,
     .unifiedPanel,
     .regionNote {
         max-width: none;
@@ -1154,38 +870,8 @@ onMounted(async () => {
     .rowActions { flex: 1 0 100%; }
     .depActions { flex-wrap: wrap; }
     .actBtn { flex: 1; padding: 12px 18px; }
-    .proxySeg { width: 100%; }
 }
 
-.cookieSeg { margin-top: 12px; }
-.cookieDetail { margin-top: 12px; }
-.browserChips { display: flex; flex-wrap: wrap; gap: 6px; }
-.browserChip {
-    cursor: pointer;
-    padding: 7px 14px;
-    border-radius: 999px;
-    font-size: 12.5px;
-    font-weight: 700;
-    color: hsla(0, 0%, 100%, 0.65);
-    background-color: hsla(0, 0%, 100%, 0.06);
-    transition: background-color var(--duration-hover) var(--ease-smooth), color var(--duration-hover) var(--ease-smooth);
-}
-.browserChip:hover { color: #fff; background-color: hsla(0, 0%, 100%, 0.11); }
-.browserChip.active {
-    color: hsla(var(--accent-h), var(--accent-s), 16%, 1);
-    background-color: hsla(0, 0%, 100%, 0.92);
-}
-.cookieFileRow { display: flex; align-items: center; gap: 12px; }
-.cookieFileName {
-    flex: 1;
-    min-width: 0;
-    font-size: 13px;
-    font-weight: 600;
-    color: hsla(0, 0%, 100%, 0.75);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
 .autoUpdateRow { margin-top: 10px; }
 .depDesc.isError { color: hsla(2, 75%, 74%, 0.95); }
 </style>

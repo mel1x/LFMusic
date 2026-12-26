@@ -1,4 +1,8 @@
 {
+  "playlist": {
+    "removeTrack": "Remove track from {name}",
+    "addTrack": "Add track to {name}"
+  },
   "playlistMix": {
     "loading": "Loading waveforms",
     "straighten": "Straighten line: double-click or press Enter",
@@ -107,6 +111,8 @@
     "progressActivePrefix": "Processed",
     "progressActiveMiddle": "of",
     "progressActiveSuffix": "tracks. This is the first background analysis for future recommendations. High CPU usage.",
+    "creditsTitle": "Finding missing artists",
+    "creditsActive": "Checked {current} of {total} tracks. Remaining: {remaining}.",
     "externalActiveTitle": "Fetching data from the internet",
     "externalActive": "Fetched {current} of {total} items from external sources (covers, avatars, track order).",
     "externalActivePrefix": "Fetched",
@@ -204,6 +210,9 @@
       "update": "Update"
     },
     "action": {
+      "preview": "Listen",
+      "stopPreview": "Stop playback",
+      "previewError": "Could not play track",
       "download": "Download",
       "redownload": "Already in library - download again",
       "queued": "Queued",
@@ -224,7 +233,7 @@
     "errors": {
       "tool_missing": "Download components aren't installed",
       "not_found": "No matching recording found - try pasting a link",
-      "bot_check": "YouTube wants to confirm you're not a bot - set up cookies in settings",
+      "bot_check": "YouTube wants to confirm you're not a bot",
       "cookies": "Couldn't read cookies - close the browser or pick another one",
       "auth_required": "Age-restricted video - account cookies are needed",
       "unavailable": "The recording is unavailable or removed",
@@ -298,29 +307,6 @@
       "notInstalled": "not installed",
       "autoUpdate": "Update automatically",
       "autoUpdateDesc": "Once a day, check for new yt-dlp and Deno versions before downloading"
-    },
-    "cookies": {
-      "sectionTitle": "Cookies",
-      "desc": "Optional. Only needed when YouTube asks to confirm you're not a bot, or for age-restricted videos.",
-      "modeNone": "No cookies",
-      "modeBrowser": "From browser",
-      "modeFile": "File",
-      "browserHint": "Sign in to YouTube in the chosen browser. Chrome and Edge on Windows encrypt cookies - Firefox works most reliably.",
-      "fileHint": "A Netscape-format cookies.txt (exported by extensions like “Get cookies.txt LOCALLY”).",
-      "pickFile": "Choose file",
-      "noFile": "No file chosen"
-    },
-    "proxy": {
-      "sectionTitle": "Proxy",
-      "desc": "Which proxy yt-dlp uses to reach sites.",
-      "modeSystem": "System",
-      "modeNone": "None",
-      "modeCustom": "Custom",
-      "systemHint": "Uses the system proxy or environment variables.",
-      "noneHint": "Direct connection, system settings are ignored.",
-      "customPlaceholder": "socks5://127.0.0.1:1080",
-      "customHint": "Proxy address: socks5://, http:// or https://.",
-      "invalidUrl": "Invalid address - include the scheme: socks5://, http:// or https://"
     },
     "vpnNote": "In some countries YouTube is unreachable without a VPN or proxy - downloads then fall back to SoundCloud automatically.",
     "inLibrary": "In library"
@@ -928,6 +914,8 @@
     "Язык интерфейса и интеграции": "Interface language and integrations",
     "Получать порядок треков в альбоме": "Fetch album track order",
     "Дополнять плейлисты недостающими треками": "Fill albums with missing tracks",
+    "Добирать исполнителей": "Complete artist credits",
+    "Ищет недостающих исполнителей в Deezer и добавляет треки в их карточки": "Find missing artists on Deezer and add tracks to their artist pages",
     "Искать обложки для треков без обложки": "Find covers for tracks without one",
     "Получать аватарки исполнителей": "Fetch artist avatars",
     "Страница «Скачивание» в меню": "\"Downloads\" page in the menu",

@@ -1,8 +1,9 @@
-//! Track downloader: finds a source with yt-dlp (YouTube, then SoundCloud), downloads, tags and
-//! imports into the library.
+//! Track downloader: finds a source with yt-dlp (YouTube Music, YouTube, SoundCloud, Bandcamp,
+//! Bilibili), downloads, tags and imports into the library.
 
 mod matching;
 mod postprocess;
+pub mod preview;
 pub mod tools;
 mod ytdlp;
 
@@ -16,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager as _};
 
 use matching::{Candidate, Target};
 use tools::{Resolved, Tool, ToolsInfo};
-use ytdlp::{Control, Cookies, NetOptions, Source};
+use ytdlp::{Control, Source};
 
 /// Parallel downloads: two keep a batch moving without looking like a scraper.
 const MAX_WORKERS: usize = 2;
@@ -24,6 +25,14 @@ const SEARCH_SHARE: f64 = 0.2;
 const SEARCH_RAMP: Duration = Duration::from_secs(6);
 /// Candidates tried per source before moving on.
 const CANDIDATES_PER_SOURCE: usize = 3;
+/// Search order shared by track downloads and previews.
+pub(super) const SOURCES: [Source; 5] = [
+    Source::YouTubeMusic,
+    Source::YouTube,
+    Source::SoundCloud,
+    Source::Bandcamp,
+    Source::Bilibili,
+];
 const AUTO_UPDATE_INTERVAL_SECS: u64 = 24 * 60 * 60;
 const QUEUE_FILE: &str = "downloads.json";
 const TEMP_DIR: &str = ".lfm-tmp";
@@ -500,6 +509,7 @@ pub fn has_active_jobs(app: &AppHandle) -> bool {
 
 /// Kills running yt-dlp/ffmpeg processes; called on app exit.
 pub fn shutdown(app: &AppHandle) {
+    preview::shutdown(app);
     let Some(state) = app.try_state::<DownloaderState>() else { return };
     let controls: Vec<Arc<Control>> = state
         .0
@@ -691,25 +701,6 @@ fn resolved_tools(app: &AppHandle) -> Result<Resolved, JobError> {
     Ok(resolved)
 }
 
-fn net_options(app: &AppHandle) -> NetOptions {
-    let s = settings(app);
-    let proxy = match s.proxy_mode.as_str() {
-        "none" => Some(String::new()),
-        "custom" if !s.proxy_url.trim().is_empty() => Some(s.proxy_url.trim().to_string()),
-        _ => None,
-    };
-    let cookies = match s.cookies_mode.as_str() {
-        "browser" if !s.cookies_browser.trim().is_empty() => {
-            Some(Cookies::Browser(s.cookies_browser.trim().to_string()))
-        }
-        "file" if Path::new(s.cookies_file.trim()).is_file() => {
-            Some(Cookies::File(PathBuf::from(s.cookies_file.trim())))
-        }
-        _ => None,
-    };
-    NetOptions { proxy, cookies }
-}
-
 /// Per-job scratch folder inside the downloads dir (same volume, so the final move is a cheap
 /// rename).
 struct WorkDir(PathBuf);
@@ -745,7 +736,6 @@ impl Drop for WorkDir {
 
 fn run_job(app: &AppHandle, job: &DownloadItem, control: &Control) -> Result<PathBuf, JobError> {
     let tools = resolved_tools(app)?;
-    let net = net_options(app);
     let downloads = downloads_dir(app);
     let work = WorkDir::create(&downloads, job.id)?;
 
@@ -753,10 +743,13 @@ fn run_job(app: &AppHandle, job: &DownloadItem, control: &Control) -> Result<Pat
         Some(url) => {
             let label = link_label(url);
             update_item(app, job.id, |i| i.source = Some(label.clone()));
-            let file = download_with_retries(app, job.id, &tools, &net, url, &work, control)?;
+            let file = download_with_retries(app, job.id, &tools, url, &work, control)?;
             (file, label, url.clone())
         }
-        None => find_and_download(app, job, &tools, &net, &work, control)?,
+        None => match preview::copy_for_import(app, job, &work.0) {
+            Some((file, source, url)) => (file, source, url),
+            None => find_and_download(app, job, &tools, &work, control)?,
+        },
     };
     control.check()?;
     update_item(app, job.id, |i| {
@@ -796,6 +789,7 @@ fn run_job(app: &AppHandle, job: &DownloadItem, control: &Control) -> Result<Pat
 
     import_track(app, &downloads, &target)
         .map_err(|e| JobError::new(ErrorKind::Import, format!("Файл скачан, но не добавлен в библиотеку: {}", e)))?;
+    preview::imported(app, job);
     Ok(target)
 }
 
@@ -827,7 +821,6 @@ fn find_and_download(
     app: &AppHandle,
     job: &DownloadItem,
     tools: &Resolved,
-    net: &NetOptions,
     work: &WorkDir,
     control: &Control,
 ) -> Result<(PathBuf, String, String), JobError> {
@@ -841,7 +834,7 @@ fn find_and_download(
     let search_started = Instant::now();
     let mut on_wait = || on_search_progress(app, job.id, search_started.elapsed());
 
-    for source in [Source::YouTube, Source::SoundCloud] {
+    for source in SOURCES {
         control.check()?;
         update_item(app, job.id, |i| {
             i.stage = Stage::Searching;
@@ -851,7 +844,7 @@ fn find_and_download(
             i.speed_bps = None;
             i.eta_secs = None;
         });
-        let candidates = match search_with_retries(tools, net, source, &query, control, &mut on_wait) {
+        let candidates = match search_with_retries(tools, source, &query, control, &mut on_wait) {
             Ok(c) => c,
             Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
             Err(e) => {
@@ -865,6 +858,7 @@ fn find_and_download(
         };
         let ranked: Vec<Candidate> = matching::rank(&target, &candidates)
             .into_iter()
+            .filter(|c| source != Source::Bandcamp || ytdlp::is_bandcamp_full_candidate(&target, c))
             .take(CANDIDATES_PER_SOURCE)
             .cloned()
             .collect();
@@ -877,8 +871,24 @@ fn find_and_download(
         }
         for cand in ranked {
             control.check()?;
-            match download_with_retries(app, job.id, tools, net, &cand.url, work, control) {
-                Ok(file) => return Ok((file, source.label().into(), cand.url)),
+            match download_with_retries(app, job.id, tools, &cand.url, work, control) {
+                Ok(file) => {
+                    if source == Source::Bandcamp {
+                        let expected = target.duration_secs.map(f64::from).or(cand.duration_secs);
+                        if !ytdlp::verify_audio_duration(&file, expected, true) {
+                            work.clear();
+                            keep_most_actionable(
+                                &mut failure,
+                                JobError::new(
+                                    ErrorKind::NotFound,
+                                    "На Bandcamp доступно только превью",
+                                ),
+                            );
+                            continue;
+                        }
+                    }
+                    return Ok((file, source.label().into(), cand.url));
+                }
                 Err(e) if e.kind == ErrorKind::Cancelled => return Err(e),
                 Err(e) => {
                     work.clear();
@@ -900,7 +910,6 @@ fn find_and_download(
 
 fn search_with_retries(
     tools: &Resolved,
-    net: &NetOptions,
     source: Source,
     query: &str,
     control: &Control,
@@ -908,7 +917,7 @@ fn search_with_retries(
 ) -> Result<Vec<Candidate>, JobError> {
     let mut attempt = 0;
     loop {
-        match ytdlp::search(tools, net, source, query, 8, control, Some(on_wait)) {
+        match ytdlp::search(tools, source, query, 8, control, Some(on_wait)) {
             Err(e) if e.kind.is_transient() && attempt < 1 => {
                 attempt += 1;
                 control.sleep(Duration::from_secs(3))?;
@@ -922,7 +931,6 @@ fn download_with_retries(
     app: &AppHandle,
     id: u64,
     tools: &Resolved,
-    net: &NetOptions,
     url: &str,
     work: &WorkDir,
     control: &Control,
@@ -934,7 +942,7 @@ fn download_with_retries(
     let mut attempt = 0u64;
     loop {
         let mut on_progress = |p: ytdlp::Progress| on_progress(app, id, p);
-        match ytdlp::download(tools, net, url, &work.0, control, &mut on_progress) {
+        match ytdlp::download(tools, url, &work.0, control, &mut on_progress) {
             Err(e) if e.kind.is_transient() && attempt < 2 => {
                 attempt += 1;
                 work.clear();
@@ -1014,7 +1022,7 @@ pub fn resolve_link(app: &AppHandle, url: &str) -> Result<LinkResult, String> {
     }
     let tools = resolved_tools(app).map_err(|e| e.message)?;
     let control = Control::default();
-    let (collection, entries) = ytdlp::probe_link(&tools, &net_options(app), url, &control)
+    let (collection, entries) = ytdlp::probe_link(&tools, url, &control)
         .map_err(|e| link_error_message(&e))?;
     let tracks = entries
         .into_iter()
@@ -1034,7 +1042,7 @@ pub fn resolve_link(app: &AppHandle, url: &str) -> Result<LinkResult, String> {
 fn link_error_message(e: &JobError) -> String {
     match e.kind {
         ErrorKind::Unavailable => "Видео недоступно или ссылка не поддерживается".into(),
-        ErrorKind::BotCheck => "YouTube просит подтвердить, что вы не бот - подключите cookies в настройках".into(),
+        ErrorKind::BotCheck => "YouTube просит подтвердить, что вы не бот".into(),
         ErrorKind::Network => "Нет соединения с сайтом - проверьте интернет или прокси".into(),
         _ => e.message.clone(),
     }
@@ -1172,18 +1180,7 @@ pub fn get_settings(app: &AppHandle) -> crate::settings::DownloaderSettings {
     settings(app)
 }
 
-pub fn set_settings(app: &AppHandle, mut s: crate::settings::DownloaderSettings) -> Result<(), String> {
-    s.proxy_url = s.proxy_url.trim().to_string();
-    s.cookies_file = s.cookies_file.trim().to_string();
-    if !matches!(s.proxy_mode.as_str(), "system" | "none" | "custom") {
-        s.proxy_mode = "system".into();
-    }
-    if !matches!(s.cookies_mode.as_str(), "none" | "browser" | "file") {
-        s.cookies_mode = "none".into();
-    }
-    if s.cookies_mode == "file" && !Path::new(&s.cookies_file).is_file() {
-        return Err("Файл cookies не найден".into());
-    }
+pub fn set_settings(app: &AppHandle, s: crate::settings::DownloaderSettings) -> Result<(), String> {
     let state = app.state::<crate::SettingsState>();
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     guard.0.downloader = Some(s);
@@ -1368,6 +1365,7 @@ fn import_track(app: &AppHandle, dir: &Path, file: &Path) -> Result<(), String> 
         .lock()
         .map_err(|e| format!("библиотека занята: {}", e))?
         .insert_downloaded_track(&file.to_string_lossy(), &dir.to_string_lossy(), &separators)?;
+    let _ = crate::external::credits::start(app, false);
     let _ = app.emit("downloads_library_updated", ());
     Ok(())
 }
@@ -1466,7 +1464,6 @@ mod tests {
         }
         let resolved = tools::resolve(&dir).expect("resolve");
         println!("tools: {:?}", resolved);
-        let net = NetOptions::default();
         let control = Control::default();
         let queries = std::env::var("LFM_LIVE_QUERIES")
             .unwrap_or_else(|_| "the weeknd blinding lights|кино группа крови|daft punk get lucky".into());
@@ -1480,9 +1477,9 @@ mod tests {
                 duration_secs: track.duration_secs,
             };
             let query = format!("{} - {}", track.artist, track.title);
-            for source in [Source::YouTube, Source::SoundCloud] {
+            for source in SOURCES {
                 let started = Instant::now();
-                match ytdlp::search(&resolved, &net, source, &query, 8, &control, None) {
+                match ytdlp::search(&resolved, source, &query, 8, &control, None) {
                     Ok(cands) => {
                         let ranked = matching::rank(&target, &cands);
                         println!(
@@ -1506,9 +1503,9 @@ mod tests {
             };
             let mut outcome = Err(JobError::new(ErrorKind::NotFound, "no candidates"));
             'sources: for source in [Source::YouTube, Source::SoundCloud] {
-                let Ok(cands) = ytdlp::search(&resolved, &net, source, &query, 8, &control, None) else { continue };
+                let Ok(cands) = ytdlp::search(&resolved, source, &query, 8, &control, None) else { continue };
                 for cand in matching::rank(&target, &cands).into_iter().take(CANDIDATES_PER_SOURCE) {
-                    match ytdlp::download(&resolved, &net, &cand.url, &work.0, &control, &mut cb) {
+                    match ytdlp::download(&resolved, &cand.url, &work.0, &control, &mut cb) {
                         Ok(f) => {
                             outcome = Ok((f, source));
                             break 'sources;
@@ -1560,7 +1557,7 @@ mod tests {
             }
         }
         if let Ok(url) = std::env::var("LFM_LIVE_LINK") {
-            match ytdlp::probe_link(&resolved, &net, &url, &control) {
+            match ytdlp::probe_link(&resolved, &url, &control) {
                 Ok((title, entries)) => println!("\nlink {:?}: {} entries, first {:?}", title, entries.len(), entries.first().map(|e| (&e.artist, &e.title, e.duration_secs))),
                 Err(e) => println!("\nlink failed: {:?} {}", e.kind, e.message),
             }

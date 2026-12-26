@@ -152,10 +152,16 @@ function onDragEnd(e: PointerEvent) {
     }
 }
 
+let sizeObserver: ResizeObserver | undefined
+
 onMounted(async () => {
     lockScroll()
     await nextTick()
     adjustPosition()
+    if (menuEl.value && props.anchorBottom) {
+        sizeObserver = new ResizeObserver(adjustPosition)
+        sizeObserver.observe(menuEl.value)
+    }
     window.addEventListener('resize', onWindowResize)
     setTimeout(() => {
         document.addEventListener('mousedown', onClickOutside)
@@ -163,6 +169,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+    sizeObserver?.disconnect()
     unlockScroll()
     window.removeEventListener('resize', onWindowResize)
     document.removeEventListener('mousedown', onClickOutside)

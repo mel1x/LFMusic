@@ -1,4 +1,8 @@
 {
+  "playlist": {
+    "removeTrack": "Удалить трек из плейлиста {name}",
+    "addTrack": "Добавить трек в плейлист {name}"
+  },
   "playlistMix": {
     "loading": "Загрузка волн",
     "straighten": "Выпрямить линию: двойной щелчок или Enter",
@@ -107,6 +111,8 @@
     "progressActivePrefix": "Обработано",
     "progressActiveMiddle": "из",
     "progressActiveSuffix": "треков. Это единоразовый фоновый анализ для будущих рекомендаций. Сильно нагружает CPU.",
+    "creditsTitle": "Добор исполнителей",
+    "creditsActive": "Проверено {current} из {total} треков. Осталось {remaining}.",
     "externalActiveTitle": "Получение данных из интернета",
     "externalActive": "Получено {current} из {total} элементов из внешних источников (обложки, аватарки, порядок треков).",
     "externalActivePrefix": "Получено",
@@ -204,6 +210,9 @@
       "update": "Обновить"
     },
     "action": {
+      "preview": "Прослушать",
+      "stopPreview": "Остановить",
+      "previewError": "Не удалось воспроизвести трек",
       "download": "Скачать",
       "redownload": "Уже в библиотеке - скачать ещё раз",
       "queued": "В очереди",
@@ -224,7 +233,7 @@
     "errors": {
       "tool_missing": "Не установлены компоненты для скачивания",
       "not_found": "Не нашли подходящую запись - попробуйте вставить ссылку",
-      "bot_check": "YouTube просит подтвердить, что вы не бот - подключите cookies в настройках",
+      "bot_check": "YouTube просит подтвердить, что вы не бот",
       "cookies": "Не удалось прочитать cookies - закройте браузер или выберите другой",
       "auth_required": "Видео с ограничением по возрасту - нужны cookies аккаунта",
       "unavailable": "Запись недоступна или удалена",
@@ -298,29 +307,6 @@
       "notInstalled": "не установлен",
       "autoUpdate": "Обновлять автоматически",
       "autoUpdateDesc": "Раз в день перед скачиванием проверять новые версии yt-dlp и Deno"
-    },
-    "cookies": {
-      "sectionTitle": "Cookies",
-      "desc": "Необязательно. Нужны, только если YouTube просит подтвердить, что вы не бот, или видео с ограничением по возрасту.",
-      "modeNone": "Без cookies",
-      "modeBrowser": "Из браузера",
-      "modeFile": "Файл",
-      "browserHint": "Войдите в YouTube в выбранном браузере. Chrome и Edge на Windows шифруют cookies - надёжнее всего работает Firefox.",
-      "fileHint": "Файл cookies.txt в формате Netscape (экспортируется расширениями вроде «Get cookies.txt LOCALLY»).",
-      "pickFile": "Выбрать файл",
-      "noFile": "Файл не выбран"
-    },
-    "proxy": {
-      "sectionTitle": "Прокси",
-      "desc": "Через какой прокси yt-dlp обращается к сайтам.",
-      "modeSystem": "Системный",
-      "modeNone": "Нет",
-      "modeCustom": "Указать",
-      "systemHint": "Используется системный прокси или переменные окружения.",
-      "noneHint": "Прямое соединение, системные настройки игнорируются.",
-      "customPlaceholder": "socks5://127.0.0.1:1080",
-      "customHint": "Адрес прокси: socks5://, http:// или https://.",
-      "invalidUrl": "Неверный адрес - укажите схему: socks5://, http:// или https://"
     },
     "vpnNote": "В некоторых странах YouTube недоступен без VPN или прокси - тогда загрузка автоматически попробует SoundCloud.",
     "inLibrary": "В библиотеке"

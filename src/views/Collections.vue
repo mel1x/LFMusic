@@ -12,6 +12,7 @@ import PinIcon from '../components/Icons/PinIcon.vue';
 import MoreIcon from '../components/Icons/MoreIcon.vue';
 import PlaylistContextMenu from '../components/PlaylistContextMenu.vue';
 import ConfirmModal from '../components/ConfirmModal.vue';
+import { annualCoverHue } from '../utils/annualCover';
 import defaultCover from '../assets/playlistCover.webp';
 import defaultTrackCover from '../assets/trackCover.webp';
 import { usePlaylists, type PlaylistInfo } from '../composables/usePlaylists';
@@ -45,9 +46,31 @@ const {
     moveArtistToTop,
 } = usePlaylists();
 
+function visibleRecapYear(now: Date) {
+    if (now.getMonth() === 11 && now.getDate() >= 15) return now.getFullYear();
+    if (now.getMonth() === 0 && now.getDate() < 25) return now.getFullYear() - 1;
+    return null;
+}
+
+const recapYear = ref(visibleRecapYear(new Date()));
+let midnightTimer: ReturnType<typeof setTimeout>;
+function updateRecapYear() {
+    clearTimeout(midnightTimer);
+    const now = new Date();
+    recapYear.value = visibleRecapYear(now);
+    midnightTimer = setTimeout(updateRecapYear,
+        new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime());
+}
+
+const collectionPlaylists = computed(() => {
+    const regular = userPlaylists.value.filter(p => p.recap_year == null);
+    const annual = recapYear.value == null ? null : userPlaylists.value.find(p => p.recap_year === recapYear.value);
+    return annual ? [annual, ...regular] : regular;
+});
+
 const linePlaylists = computed<PlaylistInfo[]>(() => {
     const fav = favoritesPlaylist.value;
-    return fav ? [fav, ...userPlaylists.value] : userPlaylists.value;
+    return fav ? [fav, ...collectionPlaylists.value] : collectionPlaylists.value;
 });
 
 function isFavoritesPl(pl: PlaylistInfo): boolean {
@@ -107,7 +130,7 @@ function refreshCoverFor(pl: PlaylistInfo) {
 }
 
 function refreshAllCovers() {
-    for (const pl of userPlaylists.value) {
+    for (const pl of collectionPlaylists.value) {
         refreshCoverFor(pl);
     }
 }
@@ -204,6 +227,8 @@ function requestCoversForCards() {
 const dataReady = ref(collectionsLoadedOnce);
 
 onMounted(async () => {
+    updateRecapYear();
+    document.addEventListener('visibilitychange', updateRecapYear);
     playlistsLine.observe();
     albumsLine.observe();
     artistsLine.observe();
@@ -215,13 +240,15 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+    clearTimeout(midnightTimer);
+    document.removeEventListener('visibilitychange', updateRecapYear);
     playlistsLine.unobserve();
     albumsLine.unobserve();
     artistsLine.unobserve();
 });
 
 watch(
-    () => userPlaylists.value.map(p => `${p.id}:${p.track_count}`).join(','),
+    () => collectionPlaylists.value.map(p => `${p.id}:${p.track_count}`).join(','),
     () => {
         refreshAllCovers();
         playlistsLine.update();
@@ -231,7 +258,7 @@ watch(
 watch(
     catalogCount,
     () => {
-        for (const pl of userPlaylists.value) {
+        for (const pl of collectionPlaylists.value) {
             if (pl.track_count === 0) continue;
             const current = playlistCovers.value[pl.id];
             if (current) continue;
@@ -281,7 +308,7 @@ function isPinned(id: number) {
 }
 
 function togglePinId(id: number) {
-    const pl = userPlaylists.value.find(p => p.id === id)
+    const pl = collectionPlaylists.value.find(p => p.id === id)
         ?? (favoritesPlaylist.value?.id === id ? favoritesPlaylist.value : null);
     if (!pl) return;
     togglePin({ kind: 'playlist', key: id, name: pl.name });
@@ -374,7 +401,7 @@ const gateArmed = computed(() => {
     const firstPath =
         sortedAlbums.value[0]?.firstPath ||
         sortedArtists.value[0]?.firstPath ||
-        userPlaylists.value[0]?.first_file_path ||
+        collectionPlaylists.value[0]?.first_file_path ||
         null;
     if (!firstPath) return true;
     return !!getTrackByPath(firstPath);
@@ -389,7 +416,7 @@ const { ready: coversReady } = useCoverGate(() => {
     };
     for (const a of sortedAlbums.value.slice(0, 16)) pushFirst(a.firstPath);
     for (const a of sortedArtists.value.slice(0, 16)) pushFirst(a.firstPath);
-    for (const pl of userPlaylists.value.slice(0, 16)) pushFirst(pl.first_file_path);
+    for (const pl of collectionPlaylists.value.slice(0, 16)) pushFirst(pl.first_file_path);
     return out;
 }, { timeout: 10000, armed: () => gateArmed.value });
 
@@ -512,6 +539,7 @@ function scrollToTop() {
                         v-for="pl in linePlaylists"
                         :key="pl.id"
                         class="playlistItem"
+                        :class="{ annualPlaylist: pl.recap_year != null }"
                         @click="openPlaylist(pl)"
                     >
                         <div
@@ -551,7 +579,13 @@ function scrollToTop() {
                                 <MoreIcon width="20" height="20" />
                             </button>
                         </div>
-                        <div v-truncate class="title">{{ pl.name }}</div>
+                        <div v-if="pl.recap_year != null" class="annualTitle" :style="{ '--year-h': annualCoverHue(pl.recap_year) }">
+                            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="currentColor">
+                                <path d="M9 3C10.5 10 12 11.5 18 13C12 14.5 10.5 16 9 23C7.5 16 6 14.5 0 13C6 11.5 7.5 10 9 3ZM19 0C19.8 3.5 20.5 4.2 24 5C20.5 5.8 19.8 6.5 19 10C18.2 6.5 17.5 5.8 14 5C17.5 4.2 18.2 3.5 19 0Z"/>
+                            </svg>
+                            <span v-truncate>{{ pl.name }}</span>
+                        </div>
+                        <div v-else v-truncate class="title">{{ pl.name }}</div>
                     </div>
                 </TransitionGroup>
             </div>
@@ -970,6 +1004,27 @@ function scrollToTop() {
     display: flex;
     flex-direction: column;
     gap: 8px;
+}
+.annualPlaylist {
+    order: -1;
+}
+.annualTitle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: var(--card-w, 240px);
+    padding-left: 2px;
+    box-sizing: border-box;
+    color: hsl(var(--year-h), 72%, 78%);
+    font: 800 14px/18px "Montserrat", sans-serif;
+}
+.annualTitle svg {
+    flex-shrink: 0;
+}
+.annualTitle span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 .playlist-enter-active {
     transition: opacity .28s var(--ease-smooth), transform .28s var(--ease-smooth);

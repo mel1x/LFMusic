@@ -42,62 +42,28 @@ pub struct AppSettings {
     pub downloader: Option<DownloaderSettings>,
 }
 
-/// Network/auth options for yt-dlp, edited on the "External sources" page.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct DownloaderSettings {
-    /// "system" (yt-dlp picks up system/env proxy) | "none" | "custom".
-    pub proxy_mode: String,
-    /// Used for "custom", e.g. `socks5://127.0.0.1:1080`.
-    pub proxy_url: String,
-    /// "none" | "browser" (`--cookies-from-browser`) | "file" (`--cookies`).
-    pub cookies_mode: String,
-    /// yt-dlp browser name: firefox, chrome, edge, brave, opera, vivaldi, chromium, safari.
-    pub cookies_browser: String,
-    /// Netscape-format cookies.txt path.
-    pub cookies_file: String,
     pub auto_update: bool,
 }
 
 impl Default for DownloaderSettings {
     fn default() -> Self {
         Self {
-            proxy_mode: "system".into(),
-            proxy_url: String::new(),
-            cookies_mode: "none".into(),
-            cookies_browser: "firefox".into(),
-            cookies_file: String::new(),
             auto_update: true,
         }
     }
 }
 
 impl AppSettings {
-    /// Downloader options, seeded from the legacy proxy fields when the new block has never been
-    /// saved.
     pub fn downloader(&self) -> DownloaderSettings {
-        if let Some(d) = &self.downloader {
-            return d.clone();
-        }
-        let mut d = DownloaderSettings::default();
-        if let Some(mode) = self.proxy_mode.as_deref().filter(|m| !m.is_empty()) {
-            d.proxy_mode = mode.to_string();
-        }
-        if let Some(url) = &self.proxy_url {
-            d.proxy_url = url.clone();
-        }
-        d
+        self.downloader.clone().unwrap_or_default()
     }
 }
 
 pub fn load(app_data_dir: &Path) -> AppSettings {
-    let mut settings: AppSettings = json_store::load_or_default(&app_data_dir.join("settings.json"));
-    // Legacy proxy fields are not written back: fold them into the downloader block or they would
-    // be lost.
-    if settings.downloader.is_none() && settings.proxy_mode.is_some() {
-        settings.downloader = Some(settings.downloader());
-    }
-    settings
+    json_store::load_or_default(&app_data_dir.join("settings.json"))
 }
 
 pub fn save(app_data_dir: &Path, settings: &AppSettings) -> Result<(), String> {
@@ -250,15 +216,14 @@ mod tests {
             .insert("show_github_badge".to_string(), serde_json::Value::Bool(false));
         original.download_dir = Some("D:/Music/Downloads".to_string());
         original.downloader = Some(DownloaderSettings {
-            proxy_mode: "none".into(),
-            ..Default::default()
+            auto_update: false,
         });
 
         save(&dir, &original).expect("save settings");
         let loaded = load(&dir);
 
         assert_eq!(loaded.download_dir, original.download_dir);
-        assert_eq!(loaded.downloader().proxy_mode, "none");
+        assert!(!loaded.downloader().auto_update);
         assert_eq!(
             loaded.options.get("show_github_badge"),
             Some(&serde_json::Value::Bool(false))
@@ -268,7 +233,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_proxy_fields_migrate_into_downloader_block() {
+    fn legacy_network_options_are_ignored() {
         let dir = std::env::temp_dir().join(format!(
             "lfmusic_settings_legacy_{}",
             std::time::SystemTime::now()
@@ -284,13 +249,10 @@ mod tests {
         .expect("write legacy settings");
 
         let loaded = load(&dir);
-        let d = loaded.downloader();
-        assert_eq!(d.proxy_mode, "custom");
-        assert_eq!(d.proxy_url, "socks5://127.0.0.1:1080");
-        assert!(d.auto_update);
+        assert!(loaded.downloader().auto_update);
 
         save(&dir, &loaded).expect("save");
-        assert_eq!(load(&dir).downloader().proxy_url, "socks5://127.0.0.1:1080");
+        assert!(!std::fs::read_to_string(dir.join("settings.json")).unwrap().contains("proxy"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

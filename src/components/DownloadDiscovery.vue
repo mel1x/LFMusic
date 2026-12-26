@@ -201,7 +201,8 @@ button, .similar, .textAction {
 .releases > * { scroll-snap-align: start; }
 .releases :deep(.coverWrap) { border-radius: 16px; margin-bottom: 9px; }
 .releases :deep(.cardTitle) { font-size: 16px; line-height: 1.3; font-weight: 600; }
-.releases :deep(.cardSub) { color: var(--muted); font-size: 14px; line-height: 1.4; }
+.releases :deep(.subArtist) { white-space: normal; overflow-wrap: anywhere; }
+.releases :deep(.cardSub) { align-items: baseline; color: var(--muted); font-size: 14px; line-height: 1.4; }
 .releases :deep(.subCount) { margin-left: auto; padding-left: 8px; font-size: 13px; color: hsla(0, 0%, 100%, 0.61); }
 .releases :deep(.subCount::before) { display: none; }
 .suggestions header { margin-bottom: 10px; }

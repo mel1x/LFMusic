@@ -2,6 +2,7 @@
 //! covers and artist avatars. Images are cached as WebP and served via `lfmusic-external://`.
 
 pub mod discovery;
+pub mod credits;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ use tauri::http::{header, Response, StatusCode};
 use tauri::{AppHandle, Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
 const USER_AGENT: &str =
-    "LFMusic/0.1.0 ( https://github.com/melix/LFMusic )";
+    concat!("LFMusic/", env!("CARGO_PKG_VERSION"), " ( https://github.com/mel1x/LFMusic )");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExternalTrack {
@@ -104,6 +105,11 @@ struct HostState {
     next_slot: Option<Instant>,
     /// Host is in backoff until this instant (after 429/503 + Retry-After).
     blocked_until: Option<Instant>,
+    /// Consecutive 429/503 responses, used for exponential backoff when Retry-After is tiny.
+    consecutive_throttles: u32,
+    /// When the most recent 429/503 arrived, so a single lucky 200 during an outage does not
+    /// reset exponential backoff right back to the minimum.
+    last_throttle: Option<Instant>,
 }
 
 fn host_registry() -> &'static Mutex<HashMap<String, HostState>> {
@@ -111,10 +117,11 @@ fn host_registry() -> &'static Mutex<HashMap<String, HostState>> {
     REG.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Per-host request gaps: MusicBrainz/CAA <= 1 req/s, iTunes ~20 req/min, Deezer 50 req/5s.
+/// Per-host request gaps: MusicBrainz/CAA <= 1 req/s (with generous margin), iTunes ~20 req/min,
+/// Deezer 50 req/5s.
 fn host_min_gap(host: &str) -> Duration {
     match host {
-        "musicbrainz.org" | "coverartarchive.org" => Duration::from_millis(1100),
+        "musicbrainz.org" | "coverartarchive.org" => Duration::from_millis(2000),
         "itunes.apple.com" => Duration::from_millis(3000),
         "api.deezer.com" => Duration::from_millis(140),
         _ => Duration::from_millis(120),
@@ -177,6 +184,24 @@ fn host_throttle(host: &str, deadline: Option<Instant>) -> Result<(), String> {
     Ok(())
 }
 
+const RATE_LIMIT_MIN_BACKOFF_SECS: u64 = 5;
+const RATE_LIMIT_MAX_BACKOFF_SECS: u64 = 300;
+const RATE_LIMIT_RECOVERY_WINDOW: Duration = Duration::from_secs(60);
+
+fn backoff_secs(header_secs: u64, consecutive: u32) -> u64 {
+    let shift = consecutive.saturating_sub(1).min(6);
+    let exp = RATE_LIMIT_MIN_BACKOFF_SECS.saturating_mul(1u64 << shift);
+    header_secs.max(exp).min(RATE_LIMIT_MAX_BACKOFF_SECS)
+}
+
+fn backoff_remaining(host: &str) -> Option<Duration> {
+    let reg = host_registry();
+    let guard = reg.lock().unwrap_or_else(|e| e.into_inner());
+    let until = guard.get(host)?.blocked_until?;
+    let now = Instant::now();
+    (until > now).then(|| until.saturating_duration_since(now))
+}
+
 fn register_backoff(host: &str, secs: u64) {
     let reg = host_registry();
     let mut guard = reg.lock().unwrap_or_else(|e| e.into_inner());
@@ -188,14 +213,54 @@ fn register_backoff(host: &str, secs: u64) {
     });
 }
 
+fn register_backoff_response(host: &str, header_secs: u64) -> (u64, bool) {
+    let reg = host_registry();
+    let mut guard = reg.lock().unwrap_or_else(|e| e.into_inner());
+    let st = guard.entry(host.to_string()).or_default();
+    let first = st.consecutive_throttles == 0;
+    st.consecutive_throttles = st.consecutive_throttles.saturating_add(1);
+    let now = Instant::now();
+    st.last_throttle = Some(now);
+    let secs = backoff_secs(header_secs, st.consecutive_throttles);
+    let until = now + Duration::from_secs(secs);
+    st.blocked_until = Some(match st.blocked_until {
+        Some(b) if b > until => b,
+        _ => until,
+    });
+    (secs, first)
+}
+
+fn record_success(host: &str) {
+    let reg = host_registry();
+    let mut guard = reg.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(st) = guard.get_mut(host) {
+        st.blocked_until = None;
+        if st.last_throttle.is_none_or(|t| t.elapsed() >= RATE_LIMIT_RECOVERY_WINDOW) {
+            st.consecutive_throttles = 0;
+            st.last_throttle = None;
+        }
+    }
+}
+
+#[cfg(test)]
+fn clear_backoff(host: &str) {
+    let reg = host_registry();
+    let mut guard = reg.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(st) = guard.get_mut(host) {
+        st.consecutive_throttles = 0;
+        st.blocked_until = None;
+        st.last_throttle = None;
+    }
+}
+
 /// Parses `Retry-After` (delta-seconds form only; default 5s, clamped).
 fn retry_after_secs(resp: &reqwest::blocking::Response) -> u64 {
     resp.headers()
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(5)
-        .clamp(1, 120)
+        .unwrap_or(RATE_LIMIT_MIN_BACKOFF_SECS)
+        .clamp(1, RATE_LIMIT_MAX_BACKOFF_SECS)
 }
 
 /// Sends a request honoring per-host rate limit + backoff.
@@ -211,9 +276,15 @@ fn send_throttled_until(
     host: &str,
     deadline: Option<Instant>,
 ) -> Result<reqwest::blocking::Response, String> {
+    if let Some(remaining) = backoff_remaining(host) {
+        return Err(format!("{} cooldown ({}с)", host, remaining.as_secs().max(1)));
+    }
     // Strict hosts: hold the per-host lock for the whole request; `lock` must outlive `_guard`.
     let lock = host_needs_serialized_requests(host).then(|| host_send_lock(host));
     let _guard = lock.as_ref().map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
+    if let Some(remaining) = backoff_remaining(host) {
+        return Err(format!("{} cooldown ({}с)", host, remaining.as_secs().max(1)));
+    }
 
     host_throttle(host, deadline)?;
     let builder = if let Some(end) = deadline {
@@ -226,10 +297,13 @@ fn send_throttled_until(
     let resp = builder.send().map_err(|e| e.to_string())?;
     let code = resp.status().as_u16();
     if code == 429 || code == 503 {
-        let secs = retry_after_secs(&resp);
-        register_backoff(host, secs);
-        return Err(format!("{} ответил {} (backoff {}с)", host, code, secs));
+        let (secs, first) = register_backoff_response(host, retry_after_secs(&resp));
+        if first {
+            return Err(format!("{} ответил {} (backoff {}с)", host, code, secs));
+        }
+        return Err(format!("{} cooldown ({}с)", host, secs));
     }
+    record_success(host);
     Ok(resp)
 }
 
@@ -1158,7 +1232,9 @@ pub fn fetch_track_cover(artist: &str, album: &str, title: &str) -> FetchOutcome
             Ok(None) => {}
             Err(e) => {
                 had_error = true;
-                eprintln!("[external] {} cover error: {}", provider.name(), e);
+                if !e.contains(" cooldown (") {
+                    eprintln!("[external] {} cover error: {}", provider.name(), e);
+                }
             }
         }
     }
@@ -1175,6 +1251,11 @@ pub fn fetch_album_tracklist(artist: &str, album: &str) -> FetchOutcome<External
     let mut best: Option<(f32, ExternalAlbum)> = None;
     let mut had_error = false;
     for provider in album_providers() {
+        // MusicBrainz is strict and frequently returns 503; only fall back to it when neither
+        // Deezer nor iTunes found an acceptable match.
+        if provider.name() == "MusicBrainz" && best.is_some() {
+            continue;
+        }
         match provider.album_tracklist(client, artist, album) {
             Ok(Some(candidate)) => {
                 let score = album_score(artist, album, &candidate);
@@ -1194,7 +1275,9 @@ pub fn fetch_album_tracklist(artist: &str, album: &str) -> FetchOutcome<External
             Ok(None) => {}
             Err(e) => {
                 had_error = true;
-                eprintln!("[external] {} album error: {}", provider.name(), e);
+                if !e.contains(" cooldown (") {
+                    eprintln!("[external] {} album error: {}", provider.name(), e);
+                }
             }
         }
     }
@@ -1224,7 +1307,9 @@ pub fn fetch_artist_image(artist: &str) -> FetchOutcome<ExternalImage> {
             Ok(None) => {}
             Err(e) => {
                 had_error = true;
-                eprintln!("[external] {} image error: {}", provider.name(), e);
+                if !e.contains(" cooldown (") {
+                    eprintln!("[external] {} image error: {}", provider.name(), e);
+                }
             }
         }
     }
@@ -1238,6 +1323,8 @@ pub fn fetch_artist_image(artist: &str) -> FetchOutcome<ExternalImage> {
 /// A track candidate found via an external source (for the download page).
 #[derive(Debug, Clone, Serialize)]
 pub struct ExternalSearchTrack {
+    #[serde(default)]
+    pub preview_url: Option<String>,
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
@@ -1455,6 +1542,7 @@ fn deezer_search_tracks(
 ) -> Result<(Vec<ExternalSearchTrack>, u32, bool), String> {
     #[derive(Deserialize)]
     struct Hit {
+        preview: Option<String>,
         title: String,
         duration: Option<u32>,
         artist: Option<ArtistRef>,
@@ -1521,6 +1609,7 @@ fn deezer_search_tracks(
                 artist_id,
                 album_id,
                 genre: None,
+                preview_url: h.preview.filter(|url| url.starts_with("https://")),
                 source_url: None,
             })
         })
@@ -1646,13 +1735,10 @@ pub fn album_detail(id: u64) -> Result<Option<ExternalAlbumDetail>, String> {
         cover_xl: Option<String>,
         cover_big: Option<String>,
         cover_medium: Option<String>,
-        artist: Option<ArtistRef>,
+        artist: Option<DeezerArtistRef>,
+        #[serde(default)]
+        contributors: Vec<DeezerArtistRef>,
         tracks: Option<TracksWrap>,
-    }
-    #[derive(Deserialize)]
-    struct ArtistRef {
-        id: Option<u64>,
-        name: Option<String>,
     }
     #[derive(Deserialize)]
     struct TracksWrap {
@@ -1661,11 +1747,14 @@ pub fn album_detail(id: u64) -> Result<Option<ExternalAlbumDetail>, String> {
     }
     #[derive(Deserialize)]
     struct TrackHit {
+        preview: Option<String>,
         title: String,
         duration: Option<u32>,
         track_position: Option<u32>,
         disk_number: Option<u32>,
-        artist: Option<ArtistRef>,
+        artist: Option<DeezerArtistRef>,
+        #[serde(default)]
+        contributors: Vec<DeezerArtistRef>,
     }
 
     let resp = send_throttled(
@@ -1677,23 +1766,24 @@ pub fn album_detail(id: u64) -> Result<Option<ExternalAlbumDetail>, String> {
     }
     let album: AlbumResp = resp.json().map_err(|e| e.to_string())?;
     let (album_artist, album_artist_id) = match album.artist {
-        Some(a) => (a.name.unwrap_or_default(), a.id),
+        Some(a) => (credits::names(&a, &album.contributors).join(", "), Some(a.id)),
         None => (String::new(), None),
     };
     let cover_url = pick_image(&[album.cover_xl, album.cover_big, album.cover_medium]);
 
-    let mut indexed: Vec<(u32, u32, ExternalSearchTrack)> = album
-        .tracks
-        .map(|w| w.data)
-        .unwrap_or_default()
-        .into_iter()
+    let tracks = album.tracks.map(|w| w.data).unwrap_or_default();
+    let single = tracks.len() == 1;
+    let mut indexed: Vec<(u32, u32, ExternalSearchTrack)> = tracks.into_iter()
         .enumerate()
         .map(|(i, t)| {
             let (artist, artist_id) = match t.artist {
-                Some(a) => (
-                    a.name.filter(|n| !n.is_empty()).unwrap_or_else(|| album_artist.clone()),
-                    a.id.or(album_artist_id),
-                ),
+                Some(a) => {
+                    let mut contributors = t.contributors;
+                    if single {
+                        contributors.extend(album.contributors.iter().cloned());
+                    }
+                    (credits::names(&a, &contributors).join(", "), Some(a.id))
+                }
                 None => (album_artist.clone(), album_artist_id),
             };
             let disc = t.disk_number.unwrap_or(1);
@@ -1712,6 +1802,7 @@ pub fn album_detail(id: u64) -> Result<Option<ExternalAlbumDetail>, String> {
                     artist_id,
                     album_id: Some(album.id),
                     genre: None,
+                    preview_url: t.preview.filter(|url| url.starts_with("https://")),
                     source_url: None,
                 },
             )
@@ -1820,7 +1911,7 @@ pub fn artist_detail(id: u64) -> Result<Option<ExternalArtistDetail>, String> {
     }))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct DeezerArtistRef {
     id: u64,
     name: String,
@@ -1872,6 +1963,9 @@ fn artist_releases(id: u64) -> Result<Vec<DeezerRelease>, String> {
 fn artist_top_tracks(id: u64) -> Result<Vec<ExternalSearchTrack>, String> {
     #[derive(Deserialize)]
     struct TopHit {
+        preview: Option<String>,
+        #[serde(default)]
+        contributors: Vec<DeezerArtistRef>,
         title: String,
         duration: Option<u32>,
         artist: DeezerArtistRef,
@@ -1891,7 +1985,7 @@ fn artist_top_tracks(id: u64) -> Result<Vec<ExternalSearchTrack>, String> {
         };
         ExternalSearchTrack {
             title: t.title,
-            artist: t.artist.name,
+            artist: credits::names(&t.artist, &t.contributors).join(", "),
             album,
             duration_secs: t.duration,
             cover_url,
@@ -1900,6 +1994,7 @@ fn artist_top_tracks(id: u64) -> Result<Vec<ExternalSearchTrack>, String> {
             artist_id: Some(t.artist.id),
             album_id,
             genre: None,
+            preview_url: t.preview.filter(|url| url.starts_with("https://")),
             source_url: None,
         }
     }).collect();
@@ -1908,6 +2003,7 @@ fn artist_top_tracks(id: u64) -> Result<Vec<ExternalSearchTrack>, String> {
 
 #[derive(Deserialize)]
 struct DeezerReleaseTrack {
+    preview: Option<String>,
     id: u64,
     title: String,
     duration: Option<u32>,
@@ -1985,6 +2081,7 @@ pub fn artist_tracks(id: u64, releases: &[DeezerRelease]) -> Result<Vec<ArtistRe
                 artist_id: Some(track.artist.id),
                 album_id: Some(release.id),
                 genre: None,
+                preview_url: track.preview.filter(|url| url.starts_with("https://")),
                 source_url: None,
             },
         })
@@ -2003,6 +2100,8 @@ fn itunes_search_tracks(
     }
     #[derive(Deserialize)]
     struct Hit {
+        #[serde(rename = "previewUrl")]
+        preview: Option<String>,
         #[serde(rename = "trackName")]
         track_name: Option<String>,
         #[serde(rename = "artistName")]
@@ -2055,6 +2154,7 @@ fn itunes_search_tracks(
                 artist_id: None,
                 album_id: None,
                 genre,
+                preview_url: h.preview.filter(|url| url.starts_with("https://")),
                 source_url: None,
             })
         })
@@ -2728,6 +2828,20 @@ mod tests {
         let host = "search-backoff.test";
         register_backoff(host, 20);
         assert!(host_throttle(host, Some(Instant::now() + Duration::from_secs(7))).is_err());
+    }
+
+    #[test]
+    fn exponential_backoff_grows_beyond_tiny_retry_after_and_resets() {
+        let host = "exp-backoff.test";
+        assert_eq!(register_backoff_response(host, 1), (5, true));
+        assert_eq!(register_backoff_response(host, 1), (10, false));
+        record_success(host);
+        assert_eq!(register_backoff_response(host, 1), (20, false));
+        assert_eq!(register_backoff_response(host, 45), (45, false));
+        assert!(backoff_remaining(host).is_some());
+        clear_backoff(host);
+        assert!(backoff_remaining(host).is_none());
+        assert_eq!(register_backoff_response(host, 1), (5, true));
     }
 
     #[test]

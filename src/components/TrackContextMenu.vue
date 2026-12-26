@@ -7,6 +7,7 @@ import AnimatedCover from './AnimatedCover.vue'
 import ArrowUpIcon from './Icons/ArrowUpIcon.vue'
 import HeartIcon from './Icons/HeartIcon.vue'
 import PlaylistIcon from './Icons/PlaylistIcon.vue'
+import CloseIcon from './Icons/CloseIcon.vue'
 import PlusIcon from './Icons/PlusIcon.vue'
 import TuneIcon from './Icons/TuneIcon.vue'
 import AlbumIcon from './Icons/AlbumIcon.vue'
@@ -36,6 +37,7 @@ const props = defineProps<{
     centerX?: boolean
     centerY?: boolean
     submenuRight?: boolean
+    playbackMenu?: boolean
     inPlaylist?: boolean
     canMoveToTop?: boolean
     hideRemoveFromPlaylist?: boolean
@@ -48,8 +50,8 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
-const { userPlaylists, albums, favoritesPlaylist, loadPlaylists, createPlaylist, nextPlaylistName, addTrackToPlaylist, getPlaylistIdsForTrack, ensureFavoritesLoaded, isFavorite: isFavoriteFn, toggleFavorite } = usePlaylists()
-const { getTrackByPath, loadCoversForTracks } = usePlayer()
+const { userPlaylists, albums, favoritesPlaylist, loadPlaylists, createPlaylist, nextPlaylistName, addTrackToPlaylist, removeTrackFromPlaylist, getPlaylistIdsForTrack, ensureFavoritesLoaded, isFavorite: isFavoriteFn, toggleFavorite } = usePlaylists()
+const { activePlaylistSource, getTrackByPath, loadCoversForTracks } = usePlayer()
 const { getCustomCover } = useCustomCovers()
 const { openTrackInfo } = useTrackInfoModal()
 const { openTrackEdit } = useTrackEditModal()
@@ -93,18 +95,22 @@ const hasAlbum = computed(() => {
 })
 
 const trackPlaylistIds = ref<Set<number>>(new Set())
+const membershipReady = ref(false)
+const playbackPlaylist = computed(() => props.playbackMenu && userPlaylists.value.find(pl =>
+    activePlaylistSource.value === 'playlist:' + pl.id && trackPlaylistIds.value.has(pl.id)))
 const isFavorite = computed(() => isFavoriteFn(props.track.file_path))
 
 onMounted(async () => {
+    window.addEventListener('resize', onWindowResize)
     if (!userPlaylists.value.length || !favoritesPlaylist.value) await loadPlaylists()
     await ensureFavoritesLoaded()
     const ids = await getPlaylistIdsForTrack(props.track.file_path)
     trackPlaylistIds.value = new Set(ids)
+    membershipReady.value = true
     const coverTracks = userPlaylists.value
         .map(pl => pl.first_file_path ? getTrackByPath(pl.first_file_path) : undefined)
         .filter((track): track is TrackMetadata => !!track && !track.cover_art)
     if (coverTracks.length) loadCoversForTracks(coverTracks)
-    window.addEventListener('resize', onWindowResize)
 })
 
 const showPlaylistSub = ref(false)
@@ -274,9 +280,14 @@ function onMoveToTop() {
     emit('close')
 }
 
-async function onAddToPlaylist(playlistId: number) {
-    if (trackPlaylistIds.value.has(playlistId)) return
-    if (await addTrackToPlaylist(playlistId, props.track.file_path)) trackPlaylistIds.value.add(playlistId)
+async function togglePlaylist(playlistId: number) {
+    if (!membershipReady.value) return
+    const change = trackPlaylistIds.value.has(playlistId) ? removeTrackFromPlaylist : addTrackToPlaylist
+    membershipReady.value = false
+    if (!await change(playlistId, props.track.file_path)) {
+        membershipReady.value = true
+        return
+    }
     emit('close')
 }
 
@@ -288,7 +299,7 @@ async function onToggleFavorite() {
 async function onCreatePlaylistAndAdd() {
     const playlist = await createPlaylist(nextPlaylistName())
     if (!playlist) return
-    await onAddToPlaylist(playlist.id)
+    await togglePlaylist(playlist.id)
 }
 
 function playlistCover(pl: { id: number; first_file_path: string | null }) {
@@ -334,6 +345,10 @@ function onPlaylistSheetDragEnd(e: PointerEvent) {
 }
 
 function onRemoveFromPlaylist() {
+    if (playbackPlaylist.value) {
+        void togglePlaylist(playbackPlaylist.value.id)
+        return
+    }
     emit('removeFromPlaylist', props.track)
     emit('close')
 }
@@ -408,7 +423,7 @@ function onAbout() {
             <HeartIcon width="16" height="16" />
             <span>{{ isFavorite ? t('trackMenu.unlike') : t('trackMenu.like') }}</span>
         </button>
-        <button v-if="inPlaylist && !hideRemoveFromPlaylist" class="ctx-item" @click="onRemoveFromPlaylist">
+        <button v-if="(inPlaylist || playbackPlaylist) && !hideRemoveFromPlaylist" class="ctx-item" @click="onRemoveFromPlaylist">
             <DeleteIcon width="16" height="16" />
             <span>Удалить из плейлиста</span>
         </button>
@@ -463,6 +478,7 @@ function onAbout() {
                 <div class="ctx-submenu-list">
                     <button
                         class="ctx-item ctx-create-playlist-item"
+                        :disabled="!membershipReady"
                         @click.stop="onCreatePlaylistAndAdd"
                     >
                         <PlusIcon width="14" height="14" />
@@ -472,10 +488,13 @@ function onAbout() {
                         v-for="pl in userPlaylists"
                         :key="pl.id"
                         class="ctx-item"
-                        :disabled="trackPlaylistIds.has(pl.id)"
-                        @click.stop="onAddToPlaylist(pl.id)"
+                        :disabled="!membershipReady"
+                        :class="{ 'playlist-remove': trackPlaylistIds.has(pl.id) }"
+                        :aria-label="t(trackPlaylistIds.has(pl.id) ? 'playlist.removeTrack' : 'playlist.addTrack', { name: pl.name })"
+                        @click.stop="togglePlaylist(pl.id)"
                     >
-                        <PlaylistIcon width="14" height="14" />
+                        <CloseIcon v-if="trackPlaylistIds.has(pl.id)" />
+                        <PlaylistIcon v-else width="14" height="14" />
                         <span>{{ pl.name }}</span>
                     </button>
                 </div>
@@ -503,6 +522,7 @@ function onAbout() {
                 <div class="mobilePlaylistList" @pointerdown.self="onPlaylistSheetDragStart">
                     <button
                         class="mobilePlaylistRow mobilePlaylistCreateRow"
+                        :disabled="!membershipReady"
                         @click="onCreatePlaylistAndAdd"
                     >
                         <span class="mobilePlaylistCreateIcon">
@@ -514,12 +534,14 @@ function onAbout() {
                         v-for="pl in userPlaylists"
                         :key="pl.id"
                         class="mobilePlaylistRow"
-                        :disabled="trackPlaylistIds.has(pl.id)"
-                        @click="onAddToPlaylist(pl.id)"
+                        :disabled="!membershipReady"
+                        :class="{ 'playlist-remove': trackPlaylistIds.has(pl.id) }"
+                        :aria-label="t(trackPlaylistIds.has(pl.id) ? 'playlist.removeTrack' : 'playlist.addTrack', { name: pl.name })"
+                        @click="togglePlaylist(pl.id)"
                     >
                         <AnimatedCover class="mobilePlaylistCover" :src="playlistCover(pl)" />
                         <span class="mobilePlaylistName">{{ pl.name }}</span>
-                        <span v-if="trackPlaylistIds.has(pl.id)" class="mobilePlaylistState">Уже добавлен</span>
+                        <CloseIcon v-if="trackPlaylistIds.has(pl.id)" width="20" height="20" />
                     </button>
                 </div>
             </div>
@@ -584,6 +606,19 @@ function onAbout() {
 }
 .ctx-fav-item.liked :deep(svg path) {
     fill: currentColor;
+}
+.playlist-remove:not(:hover) > span {
+    opacity: 0.55;
+}
+.playlist-remove > span {
+    transition: opacity var(--duration-hover) var(--ease-smooth);
+}
+.mobilePlaylistRow.playlist-remove svg {
+    color: white;
+}
+.mobilePlaylistRow.playlist-remove:hover,
+.mobilePlaylistRow.playlist-remove:hover svg {
+    color: #ff6464;
 }
 .ctx-item-danger {
     color: hsla(2, 60%, 72%, 0.9);
@@ -845,13 +880,6 @@ function onAbout() {
         white-space: nowrap;
         font-size: 14px;
         font-weight: 700;
-    }
-
-    .mobilePlaylistState {
-        font-size: 11px;
-        font-weight: 700;
-        color: hsla(0, 0%, 100%, 0.38);
-        white-space: nowrap;
     }
 
     .playlist-sheet-enter-active {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
+import TrackPreview from './TrackPreview.vue'
 import CoverImage from './CoverImage.vue'
 import DownloadIcon from './Icons/DownloadIcon.vue'
 import PlayIcon from './Icons/PlayIcon.vue'
@@ -45,6 +46,8 @@ const failed = computed(() => stage.value === 'error')
 const inLibrary = computed(() => props.track.in_library || stage.value === 'done')
 
 const playablePath = computed(() => (stage.value === 'done' && item.value?.file_path) ? item.value.file_path : null)
+const preview = ref<InstanceType<typeof TrackPreview> | null>(null)
+const canPreview = computed(() => !props.queueMode && !playablePath.value && !props.track.source_url && !!props.track.artist)
 const isCurrent = computed(() => !!playablePath.value && currentTrack.value?.file_path === playablePath.value)
 const isCurrentPlaying = computed(() => isCurrent.value && isPlaying.value)
 const progressPct = computed(() => Math.round(Math.min(1, Math.max(0, item.value?.progress ?? 0)) * 100))
@@ -74,8 +77,8 @@ async function onAction() {
     }
 }
 
-function onCoverPlay() {
-    if (!playablePath.value) return
+function onTrackClick() {
+    if (!playablePath.value) return preview.value?.toggle()
     if (isCurrent.value) {
         void togglePlayPause()
         return
@@ -97,21 +100,25 @@ async function onDismiss() {
 <template>
     <div
         class="dlRow"
-        :class="{ running, failed, playable: !!playablePath, playing: isCurrent, paused: isCurrent && !isPlaying, clickable: !!playablePath }"
-        @click="onCoverPlay"
+        :class="{ running, failed, playable: !!playablePath, playing: isCurrent, paused: isCurrent && !isPlaying, clickable: !!playablePath || !!canPreview }"
+        @click="onTrackClick"
     >
-        <div v-if="index != null" class="rowIndex">{{ index }}</div>
+        <div v-if="index != null" class="rowIndex">
+            <span>{{ index }}</span>
+            <TrackPreview v-if="canPreview" ref="preview" :track="track" />
+        </div>
         <div v-else class="rowCoverWrap">
             <div class="rowCover">
                 <CoverImage :src="track.cover_url" :fallback="defaultTrackCover" />
             </div>
+            <TrackPreview v-if="canPreview" ref="preview" :track="track" />
             <template v-if="playablePath">
                 <div v-if="isCurrentPlaying" class="playingDot"></div>
                 <button
                     type="button"
                     class="coverPlayBtn"
                     :aria-label="isCurrentPlaying ? 'Пауза' : 'Воспроизвести'"
-                    @click.stop="onCoverPlay"
+                    @click.stop="onTrackClick"
                 >
                     <PauseIcon v-if="isCurrentPlaying" width="10" height="10" style="margin-left:0.5px;" />
                     <PlayIcon v-else width="10" height="10" style="margin-left:1px;" />
@@ -199,6 +206,7 @@ async function onDismiss() {
     cursor: pointer;
 }
 .dlRow:hover {
+    --preview-opacity: 1;
     background-color: hsla(0, 0%, 100%, 0.05);
 }
 .dlRow.clickable:active {
@@ -288,7 +296,12 @@ async function onDismiss() {
     opacity: 1;
 }
 
+.rowIndex:has(.previewButton.active) span,
+.dlRow:hover .rowIndex:has(.previewButton) span,
+.rowIndex:focus-within span { visibility: hidden; }
 .rowIndex {
+    position: relative;
+    line-height: 32px;
     width: 22px;
     flex-shrink: 0;
     text-align: center;

@@ -53,6 +53,42 @@ fn cached<T: Clone>(
     Ok(value)
 }
 
+pub fn album(id: u64) -> Result<Option<super::ExternalAlbumDetail>, String> {
+    static ALBUMS: Cache<Option<super::ExternalAlbumDetail>> = OnceLock::new();
+    cached(&ALBUMS, id.to_string(), || super::album_detail(id), Option::is_some)
+}
+
+pub fn filter_releases(
+    result: &mut ArtistDiscovery,
+    index: &crate::library::CatalogMatches,
+    separators: &[String],
+    today: &str,
+) {
+    let mut releases = Vec::new();
+    // Only public album details are cached. Recheck ownership on every visit.
+    for mut release in result.releases.drain(..).filter(|r| r.release_date.as_str() <= today).take(6) {
+        let detail = match album(release.album.id) {
+            Ok(Some(d)) if !d.tracks.is_empty() => d,
+            Ok(_) => continue,
+            Err(_) => {
+                result.partial = true;
+                break;
+            }
+        };
+        if detail.tracks.iter().all(|t| index.contains_recording(&t.artist, &t.title, separators)) {
+            continue;
+        }
+        if !detail.artist.is_empty() {
+            release.album.artist = detail.artist;
+            release.album.artist_id = detail.artist_id;
+        }
+        release.album.nb_tracks = Some(detail.tracks.len() as u32);
+        releases.push(release);
+        if releases.len() == 3 { break }
+    }
+    result.releases = releases;
+}
+
 pub fn top_tracks(id: u64) -> Result<Vec<ExternalSearchTrack>, String> {
     static TOP: Cache<Vec<ExternalSearchTrack>> = OnceLock::new();
     cached(&TOP, id.to_string(), || artist_top_tracks(id), |_| true)
@@ -147,6 +183,16 @@ mod tests {
         assert_eq!(releases.len(), 2);
         assert_eq!(releases[0].album.id, 2);
         assert_eq!(releases[1].album.artist_id, Some(8));
+    }
+
+    #[test]
+    #[ignore]
+    fn live_single_credits() {
+        let detail = album(1172613982).unwrap().unwrap();
+        assert_eq!(detail.artist, "Skurt, Mzlff");
+        assert_eq!(detail.tracks[0].artist, detail.artist);
+        let detail = album(1167503772).unwrap().unwrap();
+        assert_eq!(detail.tracks[0].artist, "Batyaoffc, Mzlff");
     }
 
     #[test]

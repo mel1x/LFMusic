@@ -2,11 +2,16 @@ import { computed, watch, onMounted, onUnmounted } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { toast } from "vue-sonner";
+import { isWindowsDesktop } from "./usePlatform";
 import { usePlayer } from "./usePlayer";
 
 export function useTaskbar() {
     const {
         currentTrack,
+        playbackState,
+        trackTitle,
+        trackArtist,
+        trackAlbum,
         isPlaying,
         shuffled,
         repeatMode,
@@ -34,6 +39,15 @@ export function useTaskbar() {
         current: currentTrack.value?.file_path ?? null,
         next: queuePath(1),
     }));
+
+    if (isWindowsDesktop()) {
+        watch([playbackState, () => currentTrack.value?.file_path, trackTitle, trackArtist, trackAlbum],
+            ([state, path, title, artist, album]) => {
+                const track = path && state !== "Stopped" ? { path, title, artist, album } : null;
+                void invoke("windows_media_update", { track, playing: state === "Playing" })
+                    .catch(error => console.error("Windows media controls:", error));
+            }, { immediate: true });
+    }
 
     watch(isPlaying, (playing) => {
         invoke("taskbar_set_playing", { playing }).catch(() => {});
@@ -75,6 +89,8 @@ export function useTaskbar() {
                     toast.info(shuffled.value ? "Случайный порядок" : "Воспроизведение подряд");
                     break;
                 case "prev": playPrev(); break;
+                case "play": if (playbackState.value === "Paused") void togglePlayPause(); break;
+                case "pause": if (isPlaying.value) void togglePlayPause(); break;
                 case "playpause": togglePlayPause(); break;
                 case "next": playNext(); break;
                 case "repeat":

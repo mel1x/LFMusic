@@ -1,4 +1,6 @@
-import { reactive } from "vue";
+import { computed, reactive } from "vue";
+import { usePlaylists } from "./usePlaylists";
+import { annualCover } from "../utils/annualCover";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 
@@ -11,6 +13,13 @@ interface BackendEntry {
 }
 
 const customCovers = reactive<Record<string, string>>({});
+const annualYears = computed(() => {
+  const years = new Map<number, number>();
+  for (const playlist of usePlaylists().userPlaylists.value) {
+    if (playlist.recap_year != null) years.set(playlist.id, playlist.recap_year);
+  }
+  return years;
+});
 let initialized = false;
 let loadingPromise: Promise<void> | null = null;
 
@@ -40,7 +49,10 @@ async function loadAll(): Promise<void> {
 
 export function useCustomCovers() {
   function getCustomCover(kind: CoverKind, key: string | number): string | null {
-    return customCovers[makeId(kind, key)] ?? null;
+    const custom = customCovers[makeId(kind, key)];
+    if (custom || kind !== "playlist") return custom ?? null;
+    const year = annualYears.value.get(Number(key));
+    return year == null ? null : annualCover(year);
   }
 
   function hasCustomCover(kind: CoverKind, key: string | number): boolean {

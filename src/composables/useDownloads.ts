@@ -8,6 +8,7 @@ import { isAndroidRuntime } from './usePlatform'
 
 /** Catalog search hit (Deezer/iTunes) or a pasted-link entry. */
 export interface ExternalSearchTrack {
+  preview_url?: string | null
   title: string
   artist: string
   album: string | null
@@ -153,14 +154,7 @@ export interface ToolsState {
 }
 
 /** Mirrors `settings::DownloaderSettings`. */
-export type ProxyMode = 'system' | 'none' | 'custom'
-export type CookiesMode = 'none' | 'browser' | 'file'
 export interface DownloaderSettings {
-  proxy_mode: ProxyMode
-  proxy_url: string
-  cookies_mode: CookiesMode
-  cookies_browser: string
-  cookies_file: string
   auto_update: boolean
 }
 
@@ -186,11 +180,6 @@ const tools = ref<ToolsState>({
 })
 const toolsLoaded = ref(false)
 const dlSettings = ref<DownloaderSettings>({
-  proxy_mode: 'system',
-  proxy_url: '',
-  cookies_mode: 'none',
-  cookies_browser: 'firefox',
-  cookies_file: '',
   auto_update: true,
 })
 

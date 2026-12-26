@@ -14,6 +14,7 @@ import DownloadQueueIndicator from './DownloadQueueIndicator.vue';
 import TitleSearch from './TitleSearch.vue';
 
 import { useSettings } from '../composables/useSettings';
+import { usePlaylists } from '../composables/usePlaylists';
 import { usePlayer } from '../composables/usePlayer';
 import { useI18n } from '../composables/useI18n';
 import { isAndroidRuntime } from '../composables/usePlatform';
@@ -29,13 +30,15 @@ interface AudioFeatureProgressPayload {
     total: number;
     percent: number;
     active: boolean;
-    phase?: 'analysis' | 'external' | 'download' | 'done';
+    phase?: 'analysis' | 'external' | 'credits' | 'download' | 'done';
 }
 
 const win = getCurrentWindow();
 const { settings } = useSettings();
 const { t } = useI18n();
-const { currentTrack, saveState } = usePlayer();
+const { currentTrack, saveState, peekTrackByPath } = usePlayer();
+const { loadPlaylists } = usePlaylists();
+let unlistenCredits: UnlistenFn | undefined;
 const updater = useUpdater();
 const donateOpen = ref(false);
 
@@ -119,6 +122,7 @@ const featureProgressTooltipHeading = computed(() => {
     if (!p.active || p.current >= p.total) {
         return t('audioFeatures.progressDoneTitle');
     }
+    if (p.phase === 'credits') return t('audioFeatures.creditsTitle');
     if (featureProgressIsDownload.value) return t('audioFeatures.downloadActiveTitle');
     if (featureProgressIsExternal.value) return t('audioFeatures.externalActiveTitle');
     return t('audioFeatures.progressActiveTitle');
@@ -129,6 +133,9 @@ const featureProgressTooltipText = computed(() => {
     if (p.total <= 0) return t('audioFeatures.progressStarting');
     if (!p.active || p.current >= p.total) {
         return t('audioFeatures.progressDone', { total: p.total });
+    }
+    if (p.phase === 'credits') {
+        return t('audioFeatures.creditsActive', { current: p.current, total: p.total, remaining: p.total - p.current });
     }
     if (featureProgressIsDownload.value) {
         return t('audioFeatures.downloadActive', { current: p.current, total: p.total });
@@ -214,6 +221,16 @@ onMounted(() => {
     if (controlsEl.value) hatResizeObserver.observe(controlsEl.value);
     void nextTick(updateCompactSocial);
 
+    if (!isAndroidRuntime()) {
+        void listen<[string, string][]>('artist_credits_updated', ({ payload }) => {
+            for (const [path, artist] of payload) {
+                const track = peekTrackByPath(path);
+                if (track) track.artist = artist;
+                if (currentTrack.value?.file_path === path) currentTrack.value.artist = artist;
+            }
+            void loadPlaylists();
+        }).then(stop => { unlistenCredits = stop; });
+    }
     void listen<AudioFeatureProgressPayload>('audio_feature_progress', (event) => {
         const payload = event.payload;
         featureProgress.value = payload;
@@ -245,6 +262,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+    unlistenCredits?.();
     hatResizeObserver?.disconnect();
     hatResizeObserver = null;
     if (featureProgressHideTimer) {
@@ -291,6 +309,9 @@ const closeWindow = () => win.close();
                             {{ t('audioFeatures.progressDonePrefix') }}
                             <span class="featureWorkerTooltipNumber" :style="{ width: featureProgressNumberWidth }">{{ featureProgress.total }}</span>
                             {{ t('audioFeatures.progressDoneSuffix') }}
+                        </template>
+                        <template v-else-if="featureProgress.phase === 'credits'">
+                            {{ featureProgressTooltipText }}
                         </template>
                         <template v-else-if="featureProgressIsDownload">
                             {{ t('audioFeatures.downloadActivePrefix') }}

@@ -41,6 +41,7 @@ import SettingsIcon from '../components/Icons/SettingsIcon.vue'
 import TimeIcon from '../components/Icons/TimeIcon.vue'
 import ConfirmModal from '../components/ConfirmModal.vue'
 import CoverImage from '../components/CoverImage.vue'
+import TrackPreview from '../components/TrackPreview.vue'
 import DownloadTrackRow from '../components/DownloadTrackRow.vue'
 import DownloadAlbumCard from '../components/DownloadAlbumCard.vue'
 import DownloadDiscovery from '../components/DownloadDiscovery.vue'
@@ -457,6 +458,7 @@ async function downloadBest() {
     await enqueue(tr).catch(e => console.error(e))
 }
 
+const bestPreview = ref<InstanceType<typeof TrackPreview> | null>(null)
 const bestCover = computed(() => best.value?.kind === 'artist' ? best.value.artist.picture_url : best.value?.track.cover_url)
 const bestTint = useCoverTint(() => bestCover.value)
 const bestStyle = computed(() => bestTint.value ? { '--best-color': `rgb(${bestTint.value})` } : {})
@@ -923,8 +925,12 @@ onUnmounted(() => {
                         </span>
                     </RouterLink>
 
-                    <div v-else class="bestTile trackResult" :style="bestStyle">
-                        <div class="bestArt"><CoverImage :src="best.track.cover_url" :fallback="defaultTrackCover" /></div>
+                    <div v-else class="bestTile trackResult" :class="{ previewable: best.track.artist }"
+                        :style="bestStyle" @click="bestPreview?.toggle()">
+                        <div class="bestArt">
+                            <CoverImage :src="best.track.cover_url" :fallback="defaultTrackCover" />
+                            <TrackPreview v-if="best.track.artist" ref="bestPreview" :track="best.track" />
+                        </div>
                         <div class="bestText">
                             <div class="bestKicker">
                                 <span>{{ t('downloads.topResult') }}</span>
@@ -1719,11 +1725,13 @@ onUnmounted(() => {
     background-color: color-mix(in srgb, var(--best-color) 16%, var(--light-bg));
     transition: background-color var(--duration-hover) var(--ease-smooth);
 }
-.bestTile.trackResult { cursor: default; }
-.bestTile:not(.trackResult):hover {
+.bestTile.trackResult:not(.previewable) { cursor: default; }
+.bestTile:not(.trackResult):hover, .bestTile.previewable:hover {
+    --preview-opacity: 1;
     background-color: color-mix(in srgb, var(--best-color) 22%, var(--light-bg));
 }
 .bestArt {
+    position: relative;
     width: 76px;
     height: 76px;
     border-radius: 10px;

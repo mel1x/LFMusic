@@ -17,6 +17,8 @@ mod recap;
 mod settings;
 mod snippets;
 mod spectrum;
+#[cfg(windows)]
+mod smtc;
 pub mod statistics;
 mod taskbar;
 mod thumbnails;
@@ -122,6 +124,8 @@ struct PrepCounts {
     f_total: usize,
     e_done: usize,
     e_total: usize,
+    credits_done: usize,
+    credits_total: usize,
     d_done: usize,
     d_total: usize,
     d_frac: f64,
@@ -132,6 +136,8 @@ static PREP_COUNTS: Mutex<PrepCounts> = Mutex::new(PrepCounts {
     f_total: 0,
     e_done: 0,
     e_total: 0,
+    credits_done: 0,
+    credits_total: 0,
     d_done: 0,
     d_total: 0,
     d_frac: 0.0,
@@ -149,10 +155,18 @@ fn report_prep_progress(app: &tauri::AppHandle, mutate: impl FnOnce(&mut PrepCou
         let mut p = PREP_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
         mutate(&mut p);
 
-        let current = p.f_done + p.e_done + p.d_done;
-        let total = p.f_total + p.e_total + p.d_total;
+        // Keep track counts separate from artwork, analysis and downloads.
+        let credits = p.credits_total > 0 && (p.credits_done < p.credits_total
+            || p.f_total + p.e_total + p.d_total == 0);
+        let (current, total, fraction) = if credits {
+            (p.credits_done, p.credits_total, 0.0)
+        } else {
+            (p.f_done + p.e_done + p.d_done, p.f_total + p.e_total + p.d_total, p.d_frac)
+        };
         let done = total == 0 || current >= total;
-        let phase = if p.e_total > 0 && p.e_done < p.e_total {
+        let phase = if credits {
+            "credits"
+        } else if p.e_total > 0 && p.e_done < p.e_total {
             "external"
         } else if p.f_total > 0 && p.f_done < p.f_total {
             "analysis"
@@ -162,13 +176,17 @@ fn report_prep_progress(app: &tauri::AppHandle, mutate: impl FnOnce(&mut PrepCou
             "done"
         };
         let percent = if total > 0 {
-            ((current as f64 + p.d_frac) / total as f64 * 100.0).clamp(0.0, 100.0)
+            ((current as f64 + fraction) / total as f64 * 100.0).clamp(0.0, 100.0)
         } else {
             100.0
         };
 
         // Each phase clears its own counters when it reaches 100%: a finished phase must not stay
         // in the combined total.
+        if p.credits_done >= p.credits_total {
+            p.credits_done = 0;
+            p.credits_total = 0;
+        }
         if p.f_total > 0 && p.f_done >= p.f_total {
             p.f_total = 0;
             p.f_done = 0;
@@ -183,7 +201,7 @@ fn report_prep_progress(app: &tauri::AppHandle, mutate: impl FnOnce(&mut PrepCou
             p.d_frac = 0.0;
         }
 
-        (current, total, percent, done, phase)
+        (current, total, percent, done || (credits && current == 0), phase)
     };
 
     let elapsed_ms = prep_clock().elapsed().as_millis() as u64;
@@ -207,6 +225,13 @@ fn audio_feature_progress_emitter(app: tauri::AppHandle) -> AudioFeatureProgress
             p.f_done = current.min(total);
         });
     })
+}
+
+fn report_credits_progress(app: &tauri::AppHandle, done: usize, total: usize) {
+    report_prep_progress(app, |p| {
+        p.credits_total = total;
+        p.credits_done = done.min(total);
+    });
 }
 
 fn report_external_progress(app: &tauri::AppHandle, done: usize, total: usize) {
@@ -541,7 +566,8 @@ async fn library_add_folder(app: tauri::AppHandle, folder_path: String) -> Resul
             &separators,
             Some(audio_feature_progress_emitter(app.clone())),
             scan_progress_emitter(app.clone()),
-        )
+        )?;
+        external::credits::start(&app, false)
     })
     .await
 }
@@ -727,7 +753,8 @@ async fn library_rescan(app: tauri::AppHandle) -> Result<(), String> {
             &separators,
             Some(audio_feature_progress_emitter(app.clone())),
             scan_progress_emitter(app.clone()),
-        )
+        )?;
+        external::credits::start(&app, false)
     })
     .await
 }
@@ -1007,6 +1034,7 @@ fn external_prepare(app: tauri::AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
+    external::credits::start(&app, true)?;
     let generation = EXTERNAL_PREP_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
 
     let (dir, covers_on, avatars_on, albums_on) = {
@@ -1831,6 +1859,14 @@ fn set_windows_priority_class() {
     }
 }
 
+#[cfg(windows)]
+#[tauri::command]
+fn windows_media_update(app: tauri::AppHandle, track: Option<smtc::Track>, playing: bool) {
+    if let Some(sender) = app.try_state::<smtc::Sender>() {
+        let _ = sender.send((track, playing));
+    }
+}
+
 #[tauri::command]
 fn taskbar_set_playing(app: tauri::AppHandle, playing: bool) {
     taskbar::set_playing(&app, playing);
@@ -1893,10 +1929,16 @@ fn check_discovery_enabled(app: &tauri::AppHandle) -> Result<(), String> {
 
 // A single and its album release should not both be recommended as new music.
 fn filter_discovery_tracks(app: &tauri::AppHandle, tracks: &mut Vec<external::ExternalSearchTrack>) {
-    mark_in_library(app, tracks.iter_mut().map(|t| {
-        (t.artist.as_str(), t.title.as_str(), None, &mut t.in_library)
-    }));
-    tracks.retain(|t| !t.in_library);
+    let separators = settings::get_artist_separators(&app.state::<SettingsState>());
+    let state = app.state::<LibraryState>();
+    let Ok(library) = state.lock() else {
+        tracks.clear();
+        return;
+    };
+    let index = library.catalog_artist_title_index(&separators);
+    drop(library);
+    let prepared = external::prepare_artist_separators(&separators);
+    tracks.retain(|t| !t.in_library && !index.contains_recording(&t.artist, &t.title, &prepared));
 }
 
 #[tauri::command]
@@ -1908,6 +1950,17 @@ async fn downloads_discover_artist(
         check_discovery_enabled(&app)?;
         let mut result = external::discovery::for_artist(&name)?;
         filter_discovery_tracks(&app, &mut result.tracks);
+        if !result.releases.is_empty() {
+            let separators = settings::get_artist_separators(&app.state::<SettingsState>());
+            let (index, today) = {
+                let state = app.state::<LibraryState>();
+                let library = state.lock()?;
+                (library.catalog_artist_title_index(&separators), library.local_date().map_err(|e| e.to_string())?)
+            };
+            external::discovery::filter_releases(
+                &mut result, &index, &external::prepare_artist_separators(&separators), &today,
+            );
+        }
         Ok(result)
     })
     .await
@@ -1987,12 +2040,12 @@ fn mark_in_library<'a>(
         .lock()
         .map(|lib| lib.catalog_artist_title_index(&separators))
         .unwrap_or_default();
-    if lib_index.is_empty() {
+    if lib_index.by_title.is_empty() {
         return;
     }
     let prepared_seps = external::prepare_artist_separators(&separators);
     for (artist, title, album, in_library) in tracks {
-        let Some(local_versions) = lib_index.get(&external::title_match_key(title)) else {
+        let Some(local_versions) = lib_index.by_title.get(&external::title_match_key(title)) else {
             continue;
         };
         let artists = external::split_artists_for_match_prepared(artist, &prepared_seps);
@@ -2010,7 +2063,7 @@ async fn downloads_album(
     album_id: u64,
 ) -> Result<Option<external::ExternalAlbumDetail>, String> {
     run_blocking(move || {
-        let mut detail = external::album_detail(album_id)?;
+        let mut detail = external::discovery::album(album_id)?;
         if let Some(d) = detail.as_mut() {
             mark_in_library(
                 &app,
@@ -2135,6 +2188,7 @@ async fn downloads_set_dir(
                     Some(audio_feature_progress_emitter(app.clone())),
                     scan_progress_emitter(app.clone()),
                 )?;
+                external::credits::start(&app, false)?;
             }
             let _ = app.emit("downloads_library_updated", ());
         }
@@ -2282,6 +2336,8 @@ pub fn run() {
                 .app_data_dir()
                 .expect("Не удалось получить директорию данных приложения");
 
+            #[cfg(not(target_os = "android"))]
+            downloader::preview::cleanup(&std::env::temp_dir());
             let app_settings = settings::load(&app_data_dir);
 
             let player_state = app.state::<PlayerState>();
@@ -2311,6 +2367,9 @@ pub fn run() {
                 eprintln!("Ошибка инициализации плейлистов исполнителей: {}", e);
             }
 
+            if let Err(e) = library.ensure_year_playlist() {
+                eprintln!("Year playlist: {e}");
+            }
             if let Err(e) = library.ensure_favorites_playlist() {
                 eprintln!("Ошибка инициализации плейлиста избранного: {}", e);
             }
@@ -2352,6 +2411,20 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main")
                 && let Ok(hwnd) = window.hwnd() {
                     taskbar::init(&app.handle().clone(), hwnd.0 as isize);
+                    let events = app.handle().clone();
+                    let covers = app.handle().clone();
+                    match smtc::start(hwnd.0 as isize, move |action| {
+                        let _ = events.emit("taskbar_media", action);
+                    }, move |path| {
+                        let bytes = thumbnails::cover_bytes(&covers, path, 256)?;
+                        let image = image::load_from_memory(&bytes).ok()?;
+                        let mut png = std::io::Cursor::new(Vec::new());
+                        image.write_to(&mut png, image::ImageFormat::Png).ok()?;
+                        Some(png.into_inner())
+                    }) {
+                        Ok(sender) => { app.manage(sender); }
+                        Err(error) => eprintln!("Windows media controls: {error}"),
+                    }
                 }
 
             #[cfg(target_os = "linux")]
@@ -2372,6 +2445,7 @@ pub fn run() {
         })
         .manage(PlayerState(RwLock::new(player)))
         .manage(downloader::DownloaderState::default())
+        .manage(downloader::preview::State::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
@@ -2431,6 +2505,9 @@ pub fn run() {
             downloads_album,
             downloads_artist,
             downloads_artist_tracks,
+            downloader::preview::prepare_preview,
+            downloader::preview::release_preview,
+            downloader::preview::preview_playing,
             downloads_enqueue,
             downloads_snapshot,
             downloads_cancel,
@@ -2495,6 +2572,8 @@ pub fn run() {
             window_state::toggle_window_fullscreen,
             window_state::toggle_window_maximize,
             open_folder_in_explorer,
+            #[cfg(windows)]
+            windows_media_update,
             taskbar_set_playing,
             taskbar_set_modes,
             taskbar_set_covers,

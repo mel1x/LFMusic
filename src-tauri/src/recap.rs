@@ -211,7 +211,7 @@ fn non_empty(value: Option<String>) -> Option<String> {
 }
 
 /// Unix seconds of local midnight on January 1st of `year` and of the next year.
-fn year_bounds(conn: &Connection, year: i32) -> rusqlite::Result<(i64, i64)> {
+pub(crate) fn year_bounds(conn: &Connection, year: i32) -> rusqlite::Result<(i64, i64)> {
     conn.query_row(
         "SELECT CAST(strftime('%s', ?1, 'utc') AS INTEGER), CAST(strftime('%s', ?2, 'utc') AS INTEGER)",
         params![format!("{:04}-01-01", year), format!("{:04}-01-01", year + 1)],

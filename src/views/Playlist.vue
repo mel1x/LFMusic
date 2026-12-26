@@ -182,6 +182,10 @@ onUnmounted(() => {
     window.removeEventListener('lfmusic:playlist-track-moved-to-top', onPlaylistTrackMovedToTop)
 })
 
+watch(() => playlist.value?.track_count, (count) => {
+    if (count != null && count !== playlistTrackPaths.value.length) void reloadPlaylistTracks()
+})
+
 watch(playlistId, async () => {
     dataReady.value = false
     resetScroll()

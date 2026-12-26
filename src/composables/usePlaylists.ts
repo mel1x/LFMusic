@@ -9,6 +9,7 @@ export interface PlaylistInfo {
   id: number;
   name: string;
   kind: PlaylistKind;
+  recap_year?: number;
   track_count: number;
   first_file_path: string | null;
 }

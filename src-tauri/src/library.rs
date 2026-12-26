@@ -6,7 +6,7 @@ use crate::statistics::{
     TrackStatistics, TrackStatisticsDelta,
 };
 use rayon::prelude::*;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -48,6 +48,8 @@ pub struct PlaylistInfo {
     pub id: i64,
     pub name: String,
     pub kind: PlaylistKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap_year: Option<i32>,
     pub track_count: usize,
     /// First track's path, used by the frontend to pick a cover.
     pub first_file_path: Option<String>,
@@ -105,6 +107,14 @@ pub fn split_artists(artist: &str, separators: &[String]) -> Vec<String> {
         .collect()
 }
 
+pub struct CreditTarget {
+    pub path: String,
+    pub title: String,
+    pub artist: String,
+    pub duration: Option<f64>,
+    pub modified: i64,
+}
+
 pub struct MusicLibrary {
     conn: Connection,
     db_path: PathBuf,
@@ -126,7 +136,28 @@ fn lock_library(lib: &Mutex<MusicLibrary>) -> Result<std::sync::MutexGuard<'_, M
 }
 
 /// Title key -> local matches, see `catalog_index_cache`.
-type CatalogIndex = Arc<HashMap<String, Vec<LibraryTrackMatch>>>;
+type CatalogIndex = Arc<CatalogMatches>;
+
+#[derive(Default)]
+pub struct CatalogMatches {
+    pub by_title: HashMap<String, Vec<LibraryTrackMatch>>,
+    discovery: HashSet<String>,
+}
+
+impl CatalogMatches {
+    // Ignore album editions, punctuation and artist order only in recommendations.
+    fn discovery_keys(artist: &str, title: &str, separators: &[String]) -> Vec<String> {
+        let title = crate::external::title_match_key(title).replace(' ', "");
+        if title.is_empty() { return Vec::new() }
+        crate::external::split_artists_for_match_prepared(artist, separators).into_iter()
+            .map(|name| format!("{}:{}", name.replace(' ', ""), title))
+            .collect()
+    }
+
+    pub fn contains_recording(&self, artist: &str, title: &str, separators: &[String]) -> bool {
+        Self::discovery_keys(artist, title, separators).iter().any(|key| self.discovery.contains(key))
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct LibraryTrackMatch {
@@ -401,6 +432,11 @@ impl MusicLibrary {
                  name TEXT NOT NULL,
                  kind TEXT NOT NULL DEFAULT 'user'
              );
+             CREATE TABLE IF NOT EXISTS year_playlists (
+                 year INTEGER PRIMARY KEY,
+                 playlist_id INTEGER UNIQUE REFERENCES playlists(id) ON DELETE SET NULL,
+                 generated_paths TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS playlist_tracks (
                  playlist_id INTEGER NOT NULL,
                  file_path   TEXT NOT NULL,
@@ -440,6 +476,11 @@ impl MusicLibrary {
         // No migration system: add the column to old DBs; the error on later runs (column exists)
         // is expected.
         let _ = conn.execute("ALTER TABLE tracks ADD COLUMN has_cover INTEGER", []);
+
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN original_artist TEXT", []);
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN credits_checked INTEGER", []);
+        // Retry negative results from the old quoted search once.
+        let _ = conn.execute("ALTER TABLE tracks ADD COLUMN credits_search_version INTEGER", []);
 
         statistics::create_tables(&conn)
             .map_err(|e| format!("Ошибка создания таблиц статистики: {}", e))?;
@@ -877,6 +918,7 @@ impl MusicLibrary {
                     folder_path = excluded.folder_path,
                     title = excluded.title,
                     artist = excluded.artist,
+                    original_artist = NULL, credits_checked = NULL,
                     album = excluded.album,
                     genre = excluded.genre,
                     duration_secs = excluded.duration_secs,
@@ -1112,10 +1154,10 @@ impl MusicLibrary {
     fn build_catalog_artist_title_index(
         &self,
         separators: &[String],
-    ) -> HashMap<String, Vec<LibraryTrackMatch>> {
-        let mut index: HashMap<String, Vec<LibraryTrackMatch>> = HashMap::new();
+    ) -> CatalogMatches {
+        let mut index = CatalogMatches::default();
         let Ok(mut stmt) = self.conn.prepare(
-            "SELECT COALESCE(o.title, t.title), COALESCE(o.artist, t.artist), t.album
+            "SELECT COALESCE(o.title, t.title), COALESCE(o.artist, t.artist), t.album, t.file_path
              FROM tracks t
              LEFT JOIN track_overrides o ON o.file_path = t.file_path",
         ) else {
@@ -1130,10 +1172,20 @@ impl MusicLibrary {
                 title.unwrap_or_default(),
                 artist.unwrap_or_default(),
                 album.unwrap_or_default(),
+                row.get::<_, String>(3)?,
             ))
         });
         if let Ok(rows) = rows {
-            for (title, artist, album) in rows.flatten() {
+            for (title, artist, album, path) in rows.flatten() {
+                index.discovery.extend(CatalogMatches::discovery_keys(&artist, &title, &prepared_seps));
+                if let Some((name, song)) = title.split_once(" - ") {
+                    index.discovery.extend(CatalogMatches::discovery_keys(name, song, &prepared_seps));
+                }
+                if (artist.is_empty() || title.is_empty())
+                    && let Some((name, song)) = Path::new(&path).file_stem().and_then(|s| s.to_str())
+                        .and_then(|stem| stem.split_once(" - ")) {
+                    index.discovery.extend(CatalogMatches::discovery_keys(name, song, &prepared_seps));
+                }
                 let tkey = crate::external::title_match_key(&title);
                 if tkey.is_empty() {
                     continue;
@@ -1145,7 +1197,7 @@ impl MusicLibrary {
                 if artists.is_empty() {
                     continue;
                 }
-                index.entry(tkey).or_default().push(LibraryTrackMatch {
+                index.by_title.entry(tkey).or_default().push(LibraryTrackMatch {
                     artists,
                     album_key: crate::external::album_match_key(&album),
                 });
@@ -1608,6 +1660,7 @@ impl MusicLibrary {
                         folder_path = excluded.folder_path,
                         title = excluded.title,
                         artist = excluded.artist,
+                        original_artist = NULL, credits_checked = NULL,
                         album = excluded.album,
                         genre = excluded.genre,
                         duration_secs = excluded.duration_secs,
@@ -1661,8 +1714,9 @@ impl MusicLibrary {
             "SELECT p.id, p.name, p.kind, COUNT(pt.file_path) as cnt,
                     (SELECT pt2.file_path FROM playlist_tracks pt2
                      WHERE pt2.playlist_id = p.id
-                     ORDER BY pt2.sort_order ASC, pt2.rowid ASC LIMIT 1) as first_path
+                     ORDER BY pt2.sort_order ASC, pt2.rowid ASC LIMIT 1) as first_path, y.year
              FROM playlists p
+             LEFT JOIN year_playlists y ON y.playlist_id = p.id
              LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
              GROUP BY p.id
              ORDER BY p.kind, LOWER(p.name)",
@@ -1685,6 +1739,7 @@ impl MusicLibrary {
                 kind,
                 track_count: row.get::<_, i64>(3)? as usize,
                 first_file_path: row.get::<_, Option<String>>(4)?,
+                recap_year: row.get(5)?,
             })
         }) {
             Ok(r) => r,
@@ -1755,9 +1810,95 @@ impl MusicLibrary {
             id,
             name,
             kind: PlaylistKind::User,
+            recap_year: None,
             track_count: 0,
             first_file_path: None,
         })
+    }
+
+    pub fn local_date(&self) -> rusqlite::Result<String> {
+        self.conn.query_row("SELECT date('now','localtime')", [], |r| r.get(0))
+    }
+
+    pub fn ensure_year_playlist(&mut self) -> rusqlite::Result<()> {
+        let (year, month, day) = self.conn.query_row(
+            "SELECT CAST(strftime('%Y','now','localtime') AS INTEGER),
+                    CAST(strftime('%m','now','localtime') AS INTEGER),
+                    CAST(strftime('%d','now','localtime') AS INTEGER)",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        self.update_year_playlist(year, month, day)
+    }
+
+    fn update_year_playlist(&mut self, year: i32, month: u8, day: u8) -> rusqlite::Result<()> {
+        let year = match (month, day) {
+            (12, 15..=31) => year,
+            (1, 1..=7) => year - 1,
+            _ => return Ok(()),
+        };
+        let previous = self.conn.query_row(
+            "SELECT playlist_id, generated_paths FROM year_playlists WHERE year = ?1",
+            [year], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)),
+        ).optional()?;
+        // Respect deletions and manual changes to the generated order.
+        let (id, old) = match previous {
+            Some((None, _)) => return Ok(()),
+            Some((Some(id), snapshot)) => {
+                let paths = self.get_playlist_track_paths(id);
+                if serde_json::to_string(&paths).as_deref().ok() != Some(snapshot.as_str()) {
+                    return Ok(());
+                }
+                (Some(id), paths)
+            }
+            None => (None, Vec::new()),
+        };
+
+        let (from, to) = crate::recap::year_bounds(&self.conn, year)?;
+        let ranked = self.conn.prepare(
+            "SELECT t.file_path, COUNT(*) AS plays
+             FROM listen_history h JOIN history_tracks ht ON h.track_id = ht.id
+             JOIN tracks t ON t.file_path = ht.file_path
+             WHERE h.started_at >= ?1 AND h.started_at < ?2 AND (h.flags & ?3) != 0
+             GROUP BY h.track_id
+             ORDER BY plays DESC, SUM(h.listened_secs) DESC, h.track_id LIMIT 100"
+        )?.query_map(params![from, to, statistics::LISTEN_COUNTED], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        // Same threshold as MIN_RECAP_PLAYS in useYearRecap.
+        if ranked.iter().map(|(_, plays)| plays).sum::<i64>() < 10 { return Ok(()) }
+        let paths: Vec<_> = ranked.into_iter().map(|(path, _)| path).collect();
+        if paths == old { return Ok(()) }
+
+        let tx = self.conn.transaction()?;
+        let id = match id {
+            Some(id) => id,
+            None => {
+                tx.execute("INSERT INTO playlists (name, kind) VALUES (?1, 'user')", [format!("Мой {year}")])?;
+                tx.last_insert_rowid()
+            }
+        };
+        let snapshot = serde_json::to_string(&paths)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        tx.execute(
+            "INSERT INTO year_playlists (year, playlist_id, generated_paths) VALUES (?1, ?2, ?3)
+             ON CONFLICT(year) DO UPDATE SET generated_paths = excluded.generated_paths",
+            params![year, id, snapshot],
+        )?;
+        tx.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?1", [id])?;
+        for (index, path) in paths.iter().enumerate() {
+            tx.prepare_cached("INSERT INTO playlist_tracks (playlist_id, file_path, sort_order) VALUES (?1, ?2, ?3)")?
+                .execute(params![id, path, index as i64])?;
+        }
+        for (before, after, delta) in [(&old, &paths, 1), (&paths, &old, -1)] {
+            for path in after.iter().filter(|p| !before.contains(p)) {
+                statistics::apply_track_delta(&tx, &TrackStatisticsDelta {
+                    file_path: path.clone(),
+                    playlist_add_count_delta: delta,
+                    ..Default::default()
+                })?;
+            }
+        }
+        tx.commit()
     }
 
     pub fn ensure_favorites_playlist(&self) -> Result<i64, String> {
@@ -2173,6 +2314,64 @@ impl MusicLibrary {
 
         tx.commit().map_err(|e| format!("Ошибка коммита: {}", e))?;
         Ok(())
+    }
+
+    pub fn pending_credits(&self) -> rusqlite::Result<Vec<CreditTarget>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.file_path, t.title, t.artist, t.duration_secs, t.modified_secs
+             FROM tracks t LEFT JOIN track_overrides o ON o.file_path = t.file_path
+             WHERE o.artist IS NULL AND o.title IS NULL AND t.artist != '' AND t.title != ''
+             AND t.original_artist IS NULL AND (COALESCE(t.credits_search_version, 0) < 2 OR t.credits_checked IS NULL OR t.credits_checked < ?1)
+             ORDER BY t.modified_secs DESC, t.rowid DESC"
+        )?;
+        stmt.query_map([crate::util::unix_secs() as i64 - 30 * 86400], |row| Ok(CreditTarget {
+            path: row.get(0)?, title: row.get(1)?, artist: row.get(2)?,
+            duration: row.get(3)?, modified: row.get(4)?,
+        }))?.collect()
+    }
+
+    pub fn apply_credits(&mut self, batch: &[(CreditTarget, Option<String>)], separators: &[String])
+        -> Result<Vec<(String, String)>, String>
+    {
+        let mut changes = Vec::new();
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        for (track, artist) in batch {
+            let updated = tx.execute(
+                "UPDATE tracks SET original_artist = CASE WHEN ?1 IS NOT NULL THEN artist END,
+                 artist = COALESCE(?1, artist), credits_checked = ?2, credits_search_version = 2
+                 WHERE file_path = ?3 AND modified_secs = ?4 AND artist = ?5 AND title = ?6
+                 AND NOT EXISTS (SELECT 1 FROM track_overrides WHERE file_path = ?3
+                     AND (artist IS NOT NULL OR title IS NOT NULL))",
+                params![artist, crate::util::unix_secs() as i64, track.path, track.modified, track.artist, track.title]
+            ).map_err(|e| e.to_string())?;
+            if updated > 0 && let Some(name) = artist {
+                changes.push((track.path.clone(), name.clone()));
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        if !changes.is_empty() {
+            mark_track_indexes_dirty();
+            self.rebuild_artist_playlists(separators)?;
+        }
+        Ok(changes)
+    }
+
+    pub fn reset_credits(&mut self, separators: &[String]) -> Result<Vec<(String, String)>, String> {
+        let changes = self.conn.prepare(
+            "SELECT t.file_path, t.original_artist FROM tracks t
+             LEFT JOIN track_overrides o ON o.file_path = t.file_path
+             WHERE t.original_artist IS NOT NULL AND o.artist IS NULL"
+        ).and_then(|mut stmt| stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>())
+            .map_err(|e| e.to_string())?;
+        self.conn.execute(
+            "UPDATE tracks SET artist = original_artist, original_artist = NULL, credits_checked = NULL
+             WHERE original_artist IS NOT NULL", []
+        ).map_err(|e| e.to_string())?;
+        if !changes.is_empty() {
+            mark_track_indexes_dirty();
+            self.rebuild_artist_playlists(separators)?;
+        }
+        Ok(changes)
     }
 
     /// Splits each track's artist by `separators`; one playlist (kind='artist') per name.
@@ -4329,6 +4528,48 @@ mod tests {
     }
 
     #[test]
+    fn annual_playlist_respects_local_dates_history_and_edits() {
+        let dir = temp_library_dir("year_playlist");
+        let mut lib = MusicLibrary::new(dir.clone()).unwrap();
+        let manual = lib.create_playlist("Мой 2026".into()).unwrap();
+        let (start, end) = crate::recap::year_bounds(&lib.conn, 2026).unwrap();
+        for path in ["a", "b"] {
+            insert_track_row(&lib, path, None, None, None, None, 0);
+            lib.conn.execute("INSERT INTO history_tracks (file_path) VALUES (?1)", [path]).unwrap();
+        }
+        let play = |lib: &MusicLibrary, id: i64, at: i64, flags: i64| {
+            lib.conn.execute("INSERT INTO listen_history (track_id, started_at, listened_secs, flags)
+                VALUES (?1, ?2, 120, ?3)", params![id, at, flags]).unwrap();
+        };
+        for _ in 0..5 { play(&lib, 2, start, 1); }
+        for _ in 0..4 { play(&lib, 1, end - 1, 1); }
+        play(&lib, 1, end, 1);
+        play(&lib, 1, start - 1, 1);
+        play(&lib, 1, start, 0);
+        lib.update_year_playlist(2026, 12, 15).unwrap();
+        assert_eq!(lib.get_user_playlists().len(), 1);
+        play(&lib, 2, start, 1);
+        lib.update_year_playlist(2026, 12, 14).unwrap();
+        lib.update_year_playlist(2027, 1, 8).unwrap();
+        assert_eq!(lib.get_user_playlists().len(), 1);
+        lib.update_year_playlist(2026, 12, 15).unwrap();
+        let id = lib.get_user_playlists().into_iter().find(|p| p.recap_year == Some(2026)).unwrap().id;
+        assert_ne!(manual.id, id);
+        assert_eq!(lib.get_playlist_track_paths(id), ["b", "a"]);
+        for _ in 0..3 { play(&lib, 1, end - 1, 1); }
+        lib.update_year_playlist(2027, 1, 7).unwrap();
+        assert_eq!(lib.get_playlist_track_paths(id), ["a", "b"]);
+        lib.remove_track_from_playlist(id, "a").unwrap();
+        lib.update_year_playlist(2027, 1, 7).unwrap();
+        assert_eq!(lib.get_playlist_track_paths(id), ["b"]);
+        lib.delete_playlist(id).unwrap();
+        lib.update_year_playlist(2027, 1, 7).unwrap();
+        assert_eq!(lib.get_user_playlists().len(), 1);
+        drop(lib);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn user_playlist_crud_round_trip() {
         let dir = temp_library_dir("playlist_crud");
         let mut library = MusicLibrary::new(dir.clone()).expect("library init");
@@ -5249,6 +5490,25 @@ mod tests {
     }
 
     #[test]
+    fn complete_credits_updates_artist_cards_and_can_be_undone() {
+        let dir = temp_library_dir("credits");
+        let mut lib = MusicLibrary::new(dir.clone()).unwrap();
+        let path = "/m/song.flac";
+        insert_track_row(&lib, path, Some("Song"), Some("A"), None, None, 1);
+        let target = lib.pending_credits().unwrap().pop().unwrap();
+        let separators = vec!["; ".to_string()];
+        lib.apply_credits(&[(target, Some("A; B".into()))], &separators).unwrap();
+        assert_eq!(lib.get_track(path).unwrap().artist.as_deref(), Some("A; B"));
+        assert!(lib.pending_credits().unwrap().is_empty());
+        assert!(lib.get_artists().iter().any(|p| p.name == "B" && p.track_count == 1));
+        lib.reset_credits(&separators).unwrap();
+        assert_eq!(lib.get_track(path).unwrap().artist.as_deref(), Some("A"));
+        assert!(!lib.get_artists().iter().any(|p| p.name == "B"));
+        drop(lib);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn catalog_artist_title_index_matches_multi_artist_tracks_by_any_artist() {
         let dir = temp_library_dir("catalog_index");
         let library = MusicLibrary::new(dir.clone()).expect("library init");
@@ -5264,7 +5524,11 @@ mod tests {
 
         let index = library.catalog_artist_title_index(&[]);
         let key = crate::external::title_match_key("Collab Song");
-        let matches = index.get(&key).expect("должна найтись запись по нормализованному названию");
+        let separators = crate::external::prepare_artist_separators(&[]);
+        assert!(index.contains_recording("Other, Artist B", "Collab-Song (feat. Artist B)", &separators));
+        assert!(!index.contains_recording("Artist A", "Collab Song (Live)", &separators));
+        assert!(!index.contains_recording("Other", "Collab Song", &separators));
+        let matches = index.by_title.get(&key).expect("должна найтись запись по нормализованному названию");
         assert_eq!(matches.len(), 1);
         assert!(matches[0].artists.contains("artist a"));
         assert!(matches[0].artists.contains("artist b"));

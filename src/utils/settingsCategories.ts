@@ -49,8 +49,8 @@ export const settingsCategories: SettingsCategory[] = [
         desc: 'Порядок треков в альбомах и аватарки исполнителей из открытых сервисов',
         group: 'Музыка',
         icon: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
-        settingKeys: ['external_album_order', 'external_supplement_missing', 'external_track_covers', 'external_artist_avatars', 'download_discovery'],
-        extra: ['Папка для скачивания', 'Компоненты', 'Cookies', 'Прокси'],
+        settingKeys: ['external_album_order', 'external_supplement_missing', 'external_complete_artists', 'external_track_covers', 'external_artist_avatars', 'download_discovery'],
+        extra: ['Папка для скачивания', 'Компоненты'],
     },
     {
         id: 'general',

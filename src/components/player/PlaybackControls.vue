@@ -522,6 +522,8 @@ function onMoveToTop(track: TrackMetadata) {
     <SoundMenu v-if="soundMenuAnchor" :anchor="soundMenuAnchor" @close="soundMenuAnchor = null" />
     <TrackContextMenu
         v-if="playerTrackMenu && currentTrack"
+        :key="currentTrack.file_path"
+        playbackMenu
         :x="playerTrackMenu.x"
         :y="playerTrackMenu.y"
         :track="currentTrack"
@@ -760,7 +762,7 @@ function onMoveToTop(track: TrackMetadata) {
 .shuffleBtn {
     padding: 8px;
     background: transparent;
-    color: hsla(0, 0%, 100%, 0.65);
+    color: hsla(0, 0%, 100%, 0.38);
     cursor: pointer;
     margin-right: 8px;
     transition: var(--duration-hover);
@@ -838,7 +840,7 @@ function onMoveToTop(track: TrackMetadata) {
 .repeatBtn {
     padding: 8px;
     background: transparent;
-    color: hsla(0, 0%, 100%, 0.65);
+    color: hsla(0, 0%, 100%, 0.38);
     cursor: pointer;
     margin-left: 8px;
     transition: var(--duration-hover);
