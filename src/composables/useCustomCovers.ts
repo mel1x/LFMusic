@@ -49,13 +49,13 @@ async function loadAll(): Promise<void> {
 
 export function useCustomCovers() {
   function getCustomCover(kind: CoverKind, key: string | number): string | null {
-    const custom = customCovers[makeId(kind, key)];
-    if (custom || kind !== "playlist") return custom ?? null;
-    const year = annualYears.value.get(Number(key));
-    return year == null ? null : annualCover(year);
+    const year = kind === "playlist" ? annualYears.value.get(Number(key)) : undefined;
+    if (year != null) return annualCover(year);
+    return customCovers[makeId(kind, key)] ?? null;
   }
 
   function hasCustomCover(kind: CoverKind, key: string | number): boolean {
+    if (kind === "playlist" && annualYears.value.has(Number(key))) return false;
     return makeId(kind, key) in customCovers;
   }
 

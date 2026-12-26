@@ -15,7 +15,7 @@ import ConfirmModal from '../components/ConfirmModal.vue';
 import { annualCoverHue } from '../utils/annualCover';
 import defaultCover from '../assets/playlistCover.webp';
 import defaultTrackCover from '../assets/trackCover.webp';
-import { usePlaylists, type PlaylistInfo } from '../composables/usePlaylists';
+import { isEditablePlaylist, usePlaylists, type PlaylistInfo } from '../composables/usePlaylists';
 import { usePlayer, type TrackMetadata } from '../composables/usePlayer';
 import { sortByTopOrder, usePlaySource } from '../composables/usePlaySource';
 import { usePins } from '../composables/usePins';
@@ -717,7 +717,7 @@ function scrollToTop() {
             :y="playlistMenu.y"
             :isPinned="isPinned(playlistMenu.pl.id)"
             :showMoveToTop="!isFavoritesPl(playlistMenu.pl)"
-            :showDelete="!isFavoritesPl(playlistMenu.pl)"
+            :showDelete="isEditablePlaylist(playlistMenu.pl)"
             :centerX="playlistMenu.centerX"
             @close="playlistMenu = null"
             @togglePin="togglePinId(playlistMenu!.pl.id)"

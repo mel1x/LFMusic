@@ -1819,13 +1819,23 @@ fn fetch_track_with_override(
     Ok(metadata)
 }
 
+fn ensure_cover_editable(library: &LibraryState, kind: &str, key: &str) -> Result<(), String> {
+    if kind == "playlist" {
+        let id = key.parse::<i64>().map_err(|e| e.to_string())?;
+        library.lock()?.ensure_not_year_playlist(id)?;
+    }
+    Ok(())
+}
+
 #[tauri::command(async)]
 fn cover_set_custom(
     state: State<SettingsState>,
+    library: State<LibraryState>,
     kind: String,
     key: String,
     source_path: String,
 ) -> Result<String, String> {
+    ensure_cover_editable(&library, &kind, &key)?;
     let settings = state.lock()?;
     covers::set_custom_cover(&settings.1, &kind, &key, &source_path)
 }
@@ -1833,9 +1843,11 @@ fn cover_set_custom(
 #[tauri::command(async)]
 fn cover_remove_custom(
     state: State<SettingsState>,
+    library: State<LibraryState>,
     kind: String,
     key: String,
 ) -> Result<(), String> {
+    ensure_cover_editable(&library, &kind, &key)?;
     let settings = state.lock()?;
     covers::remove_custom_cover(&settings.1, &kind, &key)
 }

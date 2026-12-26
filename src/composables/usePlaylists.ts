@@ -14,6 +14,10 @@ export interface PlaylistInfo {
   first_file_path: string | null;
 }
 
+export function isEditablePlaylist(pl: PlaylistInfo | undefined): boolean {
+  return pl?.kind === "User" && pl.recap_year == null;
+}
+
 const playlists = ref<PlaylistInfo[]>([]);
 const loading = ref(false);
 const favoritePaths = ref<Set<string>>(new Set());

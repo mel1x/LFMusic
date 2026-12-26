@@ -44,36 +44,30 @@ const donateOpen = ref(false);
 
 const hatEl = ref<HTMLElement | null>(null);
 const controlsEl = ref<HTMLElement | null>(null);
-const donateEl = ref<HTMLElement | null>(null);
-const githubEl = ref<HTMLElement | null>(null);
 const compactSocial = ref(false);
-let donateTextDelta = 96;
-let githubTextDelta = 64;
+const compactHoliday = ref(false);
+const compactUpdate = ref(false);
 let hatResizeObserver: ResizeObserver | null = null;
 
-function updateCompactSocial() {
+function updateCompactBadges() {
     const hat = hatEl.value;
     const controls = controlsEl.value;
-    if (!hat || !controls) return;
-    if (!settings.value.show_donate_badge && !settings.value.show_github_badge) {
-        compactSocial.value = false;
-        return;
+    const pill = hat?.querySelector<HTMLElement>('.gsPill');
+    if (!hat || !controls || !pill || !hat.clientWidth) return;
+
+    // Measure expanded labels even when the previous layout hid them.
+    const available = (hat.clientWidth - pill.offsetWidth) / 2 - 14;
+    controls.classList.add('measuring');
+    let width = controls.offsetWidth;
+    compactSocial.value = width > available;
+    for (const badge of controls.querySelectorAll<HTMLElement>('.socialBadge')) {
+        width -= badge.offsetWidth - 34;
     }
-    if (!compactSocial.value) {
-        if (donateEl.value && donateEl.value.offsetWidth > 34) {
-            donateTextDelta = donateEl.value.offsetWidth - 34;
-        }
-        if (githubEl.value && githubEl.value.offsetWidth > 34) {
-            githubTextDelta = githubEl.value.offsetWidth - 34;
-        }
-    }
-    const pill = hat.querySelector('.gsPill') as HTMLElement | null;
-    const searchW = pill ? pill.offsetWidth : Math.min(340, hat.clientWidth * 0.34);
-    const available = hat.clientWidth / 2 - searchW / 2 - 14;
-    const hiddenDelta = compactSocial.value
-        ? (donateEl.value ? donateTextDelta : 0) + (githubEl.value ? githubTextDelta : 0)
-        : 0;
-    compactSocial.value = controls.offsetWidth + hiddenDelta > available;
+    compactHoliday.value = width > available;
+    const holiday = controls.querySelector<HTMLElement>('.holidayBadge');
+    if (holiday) width -= holiday.offsetWidth - 34;
+    compactUpdate.value = width > available;
+    controls.classList.remove('measuring');
 }
 
 function installUpdate() {
@@ -206,20 +200,21 @@ watch(
         activeHoliday,
         featureProgressVisible,
         () => updater.availableVersion.value,
+        () => updater.status.value,
         () => settings.value.show_donate_badge,
         () => settings.value.show_github_badge,
         () => settings.value.language,
     ],
     () => {
-        void nextTick(updateCompactSocial);
+        void nextTick(updateCompactBadges);
     },
 );
 
 onMounted(() => {
-    hatResizeObserver = new ResizeObserver(updateCompactSocial);
+    hatResizeObserver = new ResizeObserver(updateCompactBadges);
     if (hatEl.value) hatResizeObserver.observe(hatEl.value);
     if (controlsEl.value) hatResizeObserver.observe(controlsEl.value);
-    void nextTick(updateCompactSocial);
+    void nextTick(updateCompactBadges);
 
     if (!isAndroidRuntime()) {
         void listen<[string, string][]>('artist_credits_updated', ({ payload }) => {
@@ -340,16 +335,22 @@ const closeWindow = () => win.close();
             <button
                 v-if="activeHoliday"
                 type="button"
-                class="hatBadge"
+                class="hatBadge holidayBadge"
+                :class="{ iconOnly: compactHoliday }"
+                :aria-label="t('holiday.' + activeHoliday)"
+                v-tooltip:bottom="compactHoliday ? t('holiday.' + activeHoliday) : undefined"
                 @click="holidayModalOpen = true"
             >
                 <span class="hatBadgeIcon" v-html="holidayBadgeSvg(activeHoliday)"></span>
-                <span>{{ t(`holiday.${activeHoliday}`) }}</span>
+                <span class="hatBadgeText">{{ t(`holiday.${activeHoliday}`) }}</span>
             </button>
             <button
                 v-if="updater.supported.value && updater.availableVersion.value"
                 type="button"
                 class="hatBadge updateBadge"
+                :class="{ iconOnly: compactUpdate && updater.status.value !== 'downloading' }"
+                :aria-label="t('updater.badge', { version: updater.availableVersion.value })"
+                v-tooltip:bottom="compactUpdate ? t('updater.badge', { version: updater.availableVersion.value }) : undefined"
                 :disabled="updater.status.value === 'downloading'"
                 @click="installUpdate"
             >
@@ -361,13 +362,12 @@ const closeWindow = () => win.close();
                     </svg>
                 </span>
                 <span v-if="updater.status.value === 'downloading'" class="updateBadgeProgress">{{ updater.progress.value }}%</span>
-                <span v-else>{{ t('updater.badge', { version: updater.availableVersion.value }) }}</span>
+                <span v-else class="hatBadgeText">{{ t('updater.badge', { version: updater.availableVersion.value }) }}</span>
             </button>
             <button
                 v-if="settings.show_donate_badge"
-                ref="donateEl"
                 type="button"
-                class="hatBadge"
+                class="hatBadge socialBadge"
                 :class="{ iconOnly: compactSocial }"
                 :aria-label="t('donate.badge')"
                 v-tooltip:bottom="compactSocial ? t('donate.badge') : undefined"
@@ -378,8 +378,7 @@ const closeWindow = () => win.close();
             </button>
             <a
                 v-if="settings.show_github_badge"
-                ref="githubEl"
-                class="hatBadge"
+                class="hatBadge socialBadge"
                 :class="{ iconOnly: compactSocial }"
                 href="https://github.com/mel1x/LFMusic"
                 target="_blank"
@@ -406,23 +405,31 @@ const closeWindow = () => win.close();
 }
 .hat {
     position: relative;
-    display: flex;
-    flex-direction: row;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) min(340px, 34vw) minmax(max-content, 1fr);
+    column-gap: 14px;
     align-items: center;
-    justify-content: space-between;
     width: 100%;
     height: var(--hat-height);
     background: transparent;
     transition: var(--duration-hover) var(--ease-smooth);
     flex-shrink: 0;
 }
+.hat .gsPill {
+    position: static;
+    transform: none;
+    width: 100%;
+}
 .winTitle {
+    justify-self: start;
+    max-width: 100%;
+    box-sizing: border-box;
     padding: 0px 20px;
     display: flex;
     flex-direction: column;
     gap: 3px;
     min-width: 0;
-    max-width: calc(50% - min(170px, 17vw) - 12px);
+    overflow: hidden;
 }
 .mainTitle {
     user-select: none;
@@ -435,6 +442,9 @@ const closeWindow = () => win.close();
     letter-spacing: -0.025em;
 }
 .authorTitle {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     user-select: none;
     font-size: 11px;
     line-height: 1;
@@ -444,6 +454,7 @@ const closeWindow = () => win.close();
     transition: var(--duration-hover) var(--ease-smooth);
 }
 .winControls {
+    justify-self: end;
     height: 100%;
     display: flex;
     flex-direction: row;
@@ -561,13 +572,13 @@ const closeWindow = () => win.close();
     background-color: hsla(0, 0%, 100%, 0.1);
     color: #fff;
 }
-.hatBadge.iconOnly {
+.winControls:not(.measuring) .hatBadge.iconOnly {
     width: 34px;
     padding: 0;
     gap: 0;
     justify-content: center;
 }
-.hatBadge.iconOnly .hatBadgeText {
+.winControls:not(.measuring) .hatBadge.iconOnly .hatBadgeText {
     display: none;
 }
 .hatBadge + .controlsButton {

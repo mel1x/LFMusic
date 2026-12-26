@@ -18,7 +18,7 @@ import RadioIcon from './Icons/RadioIcon.vue'
 import defaultPlaylistCover from '../assets/playlistCover.webp'
 import type { TrackMetadata } from '../composables/usePlayer'
 import { usePlayer } from '../composables/usePlayer'
-import { usePlaylists } from '../composables/usePlaylists'
+import { isEditablePlaylist, usePlaylists } from '../composables/usePlaylists'
 import { useCustomCovers } from '../composables/useCustomCovers'
 import { isPhoneViewport } from '../composables/usePlatform'
 import { useTrackInfoModal } from '../composables/useTrackInfoModal'
@@ -96,7 +96,8 @@ const hasAlbum = computed(() => {
 
 const trackPlaylistIds = ref<Set<number>>(new Set())
 const membershipReady = ref(false)
-const playbackPlaylist = computed(() => props.playbackMenu && userPlaylists.value.find(pl =>
+const editablePlaylists = computed(() => userPlaylists.value.filter(isEditablePlaylist))
+const playbackPlaylist = computed(() => props.playbackMenu && editablePlaylists.value.find(pl =>
     activePlaylistSource.value === 'playlist:' + pl.id && trackPlaylistIds.value.has(pl.id)))
 const isFavorite = computed(() => isFavoriteFn(props.track.file_path))
 
@@ -107,7 +108,7 @@ onMounted(async () => {
     const ids = await getPlaylistIdsForTrack(props.track.file_path)
     trackPlaylistIds.value = new Set(ids)
     membershipReady.value = true
-    const coverTracks = userPlaylists.value
+    const coverTracks = editablePlaylists.value
         .map(pl => pl.first_file_path ? getTrackByPath(pl.first_file_path) : undefined)
         .filter((track): track is TrackMetadata => !!track && !track.cover_art)
     if (coverTracks.length) loadCoversForTracks(coverTracks)
@@ -485,7 +486,7 @@ function onAbout() {
                         <span>Создать плейлист</span>
                     </button>
                     <button
-                        v-for="pl in userPlaylists"
+                        v-for="pl in editablePlaylists"
                         :key="pl.id"
                         class="ctx-item"
                         :disabled="!membershipReady"
@@ -531,7 +532,7 @@ function onAbout() {
                         <span class="mobilePlaylistName">Создать плейлист</span>
                     </button>
                     <button
-                        v-for="pl in userPlaylists"
+                        v-for="pl in editablePlaylists"
                         :key="pl.id"
                         class="mobilePlaylistRow"
                         :disabled="!membershipReady"

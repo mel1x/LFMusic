@@ -158,7 +158,10 @@ function createPlayerUi() {
     const isCatalogSource = computed(() => (activePlaylistSource.value ?? "").startsWith("catalog"));
     const isAlbumSource = computed(() => (activePlaylistSource.value ?? "").startsWith("album:"));
     const isPlaylistSource = computed(() => (activePlaylistSource.value ?? "").startsWith("playlist:"));
-    const canMoveToTop = computed(() => isCatalogSource.value || isAlbumSource.value || isPlaylistSource.value);
+    const canMoveToTop = computed(() => {
+        if (!isPlaylistSource.value) return isCatalogSource.value || isAlbumSource.value;
+        return playlists.value.some(p => "playlist:" + p.id === activePlaylistSource.value && p.recap_year == null);
+    });
 
     const queueUpcomingPaths = computed<string[]>(() => {
         const order = playbackOrder.value;
@@ -248,6 +251,7 @@ function createPlayerUi() {
     }
 
     async function moveTrackToTop(track: TrackMetadata) {
+        if (!canMoveToTop.value) return;
         if (isAlbumSource.value) {
             const albumName = (activePlaylistSource.value ?? "").slice("album:".length);
             const { loadOrder, applyOrder, setOrder } = useAlbumTrackOrder();

@@ -14,7 +14,7 @@ import favoritesCoverAsset from '../assets/favorites.webp';
 
 import { invoke } from '@tauri-apps/api/core';
 import { usePlayer, type TrackMetadata } from '../composables/usePlayer';
-import { usePlaylists, type PlaylistInfo } from '../composables/usePlaylists';
+import { isEditablePlaylist, usePlaylists, type PlaylistInfo } from '../composables/usePlaylists';
 import { createRipple } from '../composables/useRipple';
 import { isPhoneViewport } from '../composables/usePlatform';
 import { useVirtualScroll } from '../composables/useVirtualScroll';
@@ -70,6 +70,7 @@ const playlist = computed<PlaylistInfo | undefined>(() =>
 )
 
 const isFavorites = computed(() => playlist.value?.kind === 'Favorites')
+const canEditPlaylist = computed(() => isEditablePlaylist(playlist.value))
 
 const playlistTrackPaths = ref<string[]>([])
 // Own copies: a playlist bigger than the shared cache would refetch and evict forever.
@@ -298,6 +299,7 @@ function openTrackMenu(e: MouseEvent, track: TrackMetadata) {
 }
 
 async function onRemoveFromPlaylist(track: TrackMetadata) {
+    if (!canEditPlaylist.value) return
     const idx = playlistTrackPaths.value.indexOf(track.file_path)
     if (idx !== -1) playlistTrackPaths.value.splice(idx, 1)
     const ok = await removeTrackFromPlaylist(playlistId.value, track.file_path)
@@ -306,9 +308,10 @@ async function onRemoveFromPlaylist(track: TrackMetadata) {
     }
 }
 
-const canMoveToTop = computed(() => true)
+const canMoveToTop = computed(() => !!playlist.value && playlist.value.recap_year == null)
 
 async function moveTrackToTopOfPlaylist(track: TrackMetadata) {
+    if (!canMoveToTop.value) return
     const idx = playlistTrackPaths.value.indexOf(track.file_path)
     if (idx <= 0) return
     playlistTrackPaths.value.splice(idx, 1)
@@ -357,6 +360,7 @@ function onDeletePlaylist() {
 
 async function onConfirmDeletePlaylist() {
     deleteModalOpen.value = false
+    if (!canEditPlaylist.value) return
     const id = playlistId.value
     unpin('playlist', id)
     router.push('/collections')
@@ -380,7 +384,7 @@ async function commitEditName() {
     if (!isEditingName.value) return
     const name = editingName.value.trim()
     isEditingName.value = false
-    if (!name || !playlist.value || name === playlist.value.name) return
+    if (!canEditPlaylist.value || !name || !playlist.value || name === playlist.value.name) return
     await renamePlaylist(playlistId.value, name)
 }
 
@@ -425,18 +429,18 @@ function onCoverImgClick() {
                 <span>Назад</span>
             </button>
             <div class="pageHat">
-                <div class="coverWrap" :class="{ 'cover-edit-host': !isFavorites }" @click="onCoverImgClick">
+                <div class="coverWrap" :class="{ 'cover-edit-host': canEditPlaylist }" @click="onCoverImgClick">
                     <FavoritesCover v-if="isFavorites" class="cover" />
                     <template v-else>
                         <AnimatedCover :src="playlistCover" class="cover" alt="cover" />
-                        <CoverEditor kind="playlist" :coverKey="playlistId" size="large" />
+                        <CoverEditor v-if="canEditPlaylist" kind="playlist" :coverKey="playlistId" size="large" />
                     </template>
                 </div>
                 <div class="dataZone">
                     <div class="info">
                         <div class="listType">Плейлист</div>
                         <div class="listNameRow">
-                            <h2 v-if="!isEditingName" v-truncate class="listName" @dblclick="!isFavorites && startEditName()">{{ playlist?.name || '' }}</h2>
+                            <h2 v-if="!isEditingName" v-truncate class="listName" @dblclick="canEditPlaylist && startEditName()">{{ playlist?.name || '' }}</h2>
                             <input
                                 v-else
                                 ref="nameInputEl"
@@ -448,7 +452,7 @@ function onCoverImgClick() {
                                 @blur="commitEditName"
                                 @keydown="onNameKeydown"
                             />
-                            <button v-if="!isEditingName && !isFavorites" class="iconBtn editNameBtn" @click="startEditName" v-tooltip="'Переименовать'">
+                            <button v-if="!isEditingName && canEditPlaylist" class="iconBtn editNameBtn" @click="startEditName" v-tooltip="'Переименовать'">
                                 <EditIcon width="16" height="16" />
                             </button>
                         </div>
@@ -531,7 +535,7 @@ function onCoverImgClick() {
             :y="trackMenu.y"
             :track="trackMenu.track"
             :canMoveToTop="canMoveToTop"
-            :hideRemoveFromPlaylist="isFavorites"
+            :hideRemoveFromPlaylist="!canEditPlaylist"
             alignRight
             centerY
             inPlaylist
@@ -544,9 +548,9 @@ function onCoverImgClick() {
             :x="playlistMenu.x"
             :y="playlistMenu.y"
             :isPinned="isPinned"
-            :showDelete="!isFavorites"
-            :customCoverKind="isFavorites ? undefined : 'playlist'"
-            :customCoverKey="isFavorites ? undefined : playlistId"
+            :showDelete="canEditPlaylist"
+            :customCoverKind="canEditPlaylist ? 'playlist' : undefined"
+            :customCoverKey="playlistId"
             centerX
             @close="playlistMenu = null"
             @togglePin="onTogglePin"

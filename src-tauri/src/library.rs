@@ -1860,7 +1860,7 @@ impl MusicLibrary {
              JOIN tracks t ON t.file_path = ht.file_path
              WHERE h.started_at >= ?1 AND h.started_at < ?2 AND (h.flags & ?3) != 0
              GROUP BY h.track_id
-             ORDER BY plays DESC, SUM(h.listened_secs) DESC, h.track_id LIMIT 100"
+             ORDER BY plays DESC, SUM(h.listened_secs) DESC, h.track_id LIMIT 40"
         )?.query_map(params![from, to, statistics::LISTEN_COUNTED], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
         })?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1919,6 +1919,7 @@ impl MusicLibrary {
     }
 
     pub fn rename_playlist(&self, playlist_id: i64, name: String) -> Result<(), String> {
+        self.ensure_not_year_playlist(playlist_id)?;
         let kind: String = self.conn
             .query_row("SELECT kind FROM playlists WHERE id = ?1", params![playlist_id], |r| r.get(0))
             .map_err(|e| format!("Плейлист не найден: {}", e))?;
@@ -1937,6 +1938,7 @@ impl MusicLibrary {
     }
 
     pub fn delete_playlist(&mut self, playlist_id: i64) -> Result<(), String> {
+        self.ensure_not_year_playlist(playlist_id)?;
         let kind: String = self.conn
             .query_row("SELECT kind FROM playlists WHERE id = ?1", params![playlist_id], |r| r.get(0))
             .map_err(|e| format!("Плейлист не найден: {}", e))?;
@@ -1977,8 +1979,20 @@ impl MusicLibrary {
         Ok(())
     }
 
+    pub(crate) fn ensure_not_year_playlist(&self, playlist_id: i64) -> Result<(), String> {
+        let annual: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM year_playlists WHERE playlist_id = ?1)",
+            [playlist_id], |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        if annual {
+            return Err("Плейлист года нельзя изменить или удалить".into());
+        }
+        Ok(())
+    }
+
     /// Adds a track to a playlist.
     pub fn add_track_to_playlist(&self, playlist_id: i64, file_path: &str, prepend: bool) -> Result<bool, String> {
+        self.ensure_not_year_playlist(playlist_id)?;
         let kind: String = self.conn
             .query_row("SELECT kind FROM playlists WHERE id = ?1", params![playlist_id], |r| r.get(0))
             .map_err(|e| format!("Плейлист не найден: {}", e))?;
@@ -2026,6 +2040,7 @@ impl MusicLibrary {
 
     /// Returns whether the track was removed (false if it wasn't there).
     pub fn remove_track_from_playlist(&self, playlist_id: i64, file_path: &str) -> Result<bool, String> {
+        self.ensure_not_year_playlist(playlist_id)?;
         let kind: String = self.conn
             .query_row("SELECT kind FROM playlists WHERE id = ?1", params![playlist_id], |r| r.get(0))
             .map_err(|e| format!("Плейлист не найден: {}", e))?;
@@ -2183,6 +2198,7 @@ impl MusicLibrary {
     }
 
     pub fn move_playlist_track_to_top(&self, playlist_id: i64, file_path: &str) -> Result<(), String> {
+        self.ensure_not_year_playlist(playlist_id)?;
         let min_order: i64 = self.conn
             .query_row(
                 "SELECT COALESCE(MIN(sort_order), 0) FROM playlist_tracks WHERE playlist_id = ?1",
@@ -4528,6 +4544,29 @@ mod tests {
     }
 
     #[test]
+    fn annual_playlist_keeps_the_top_40_tracks() {
+        let dir = temp_library_dir("year_playlist_limit");
+        let mut lib = MusicLibrary::new(dir.clone()).unwrap();
+        let (start, _) = crate::recap::year_bounds(&lib.conn, 2026).unwrap();
+        for i in 1..=41 {
+            let path = format!("track-{i}");
+            insert_track_row(&lib, &path, None, None, None, None, 0);
+            lib.conn.execute("INSERT INTO history_tracks (file_path) VALUES (?1)", [&path]).unwrap();
+            lib.conn.execute(
+                "INSERT INTO listen_history (track_id, started_at, listened_secs, flags)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![lib.conn.last_insert_rowid(), start, i, statistics::LISTEN_COUNTED],
+            ).unwrap();
+        }
+        lib.update_year_playlist(2026, 12, 15).unwrap();
+        let id = lib.get_user_playlists()[0].id;
+        let expected: Vec<_> = (2..=41).rev().map(|i| format!("track-{i}")).collect();
+        assert_eq!(lib.get_playlist_track_paths(id), expected);
+        drop(lib);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn annual_playlist_respects_local_dates_history_and_edits() {
         let dir = temp_library_dir("year_playlist");
         let mut lib = MusicLibrary::new(dir.clone()).unwrap();
@@ -4559,10 +4598,24 @@ mod tests {
         for _ in 0..3 { play(&lib, 1, end - 1, 1); }
         lib.update_year_playlist(2027, 1, 7).unwrap();
         assert_eq!(lib.get_playlist_track_paths(id), ["a", "b"]);
-        lib.remove_track_from_playlist(id, "a").unwrap();
+        insert_track_row(&lib, "c", None, None, None, None, 0);
+        assert!(lib.add_track_to_playlist(id, "c", false).is_err());
+        assert!(lib.remove_track_from_playlist(id, "a").is_err());
+        assert!(lib.move_playlist_track_to_top(id, "b").is_err());
+        assert_eq!(lib.get_playlist_track_paths(id), ["a", "b"]);
+        assert!(lib.add_track_to_playlist(manual.id, "c", false).unwrap());
+
+        // Preserve edits made before annual playlists became read-only.
+        lib.conn.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND file_path = 'a'", [id]).unwrap();
         lib.update_year_playlist(2027, 1, 7).unwrap();
         assert_eq!(lib.get_playlist_track_paths(id), ["b"]);
-        lib.delete_playlist(id).unwrap();
+        assert!(lib.rename_playlist(id, "Edited".into()).is_err());
+        assert!(lib.delete_playlist(id).is_err());
+        assert!(lib.get_user_playlists().iter().any(|p| p.id == id && p.name == "Мой 2026"));
+        lib.rename_playlist(manual.id, "Edited".into()).unwrap();
+
+        // Older versions allowed deleting the generated playlist.
+        lib.conn.execute("DELETE FROM playlists WHERE id = ?1", [id]).unwrap();
         lib.update_year_playlist(2027, 1, 7).unwrap();
         assert_eq!(lib.get_user_playlists().len(), 1);
         drop(lib);

@@ -12,7 +12,7 @@ import EmptyIcon from '../components/Icons/EmptyIcon.vue';
 import PlaylistContextMenu from '../components/PlaylistContextMenu.vue';
 import ConfirmModal from '../components/ConfirmModal.vue';
 import defaultCover from '../assets/playlistCover.webp';
-import { usePlaylists, type PlaylistInfo } from '../composables/usePlaylists';
+import { isEditablePlaylist, usePlaylists, type PlaylistInfo } from '../composables/usePlaylists';
 import { usePlayer, type TrackMetadata } from '../composables/usePlayer';
 import { usePlaySource } from '../composables/usePlaySource';
 import { usePins } from '../composables/usePins';
@@ -425,10 +425,10 @@ function scrollToTop() {
             :y="playlistMenu.y"
             :isPinned="isPinned(playlistMenu.pl.id)"
             :showMoveToTop="!isFavoritesPl(playlistMenu.pl)"
-            :showDelete="!isFavoritesPl(playlistMenu.pl)"
+            :showDelete="isEditablePlaylist(playlistMenu.pl)"
             :centerX="playlistMenu.centerX"
-            :customCoverKind="isFavoritesPl(playlistMenu.pl) ? undefined : 'playlist'"
-            :customCoverKey="isFavoritesPl(playlistMenu.pl) ? undefined : playlistMenu.pl.id"
+            :customCoverKind="isEditablePlaylist(playlistMenu.pl) ? 'playlist' : undefined"
+            :customCoverKey="playlistMenu.pl.id"
             @close="playlistMenu = null"
             @togglePin="togglePinId(playlistMenu!.pl.id)"
             @delete="onDeleteFromMenu(playlistMenu!.pl)"
