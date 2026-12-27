@@ -239,17 +239,21 @@ const currentOrderIndex = ref<number>(-1);
 const showSettings = ref(false);
 
 const activePlaylistSource = ref<string | null>(null);
-const sourceTrackList = ref<TrackMetadata[]>([]);
+const sourceTrackList = shallowRef<TrackMetadata[]>([]);
 const sourcePaths = shallowRef<string[]>([]);
 
 // Reactive Map: adding an entry retriggers computeds that missed it. LRU eviction bounds memory
 // (mostly covers).
 const trackCache = reactive(new Map<string, TrackMetadata>());
-const TRACK_CACHE_LIMIT = 3000;
-const cacheAccessTick = new Map<string, number>();
-let cacheTick = 0;
+const TRACK_CACHE_LIMIT = 800;
+// Set iteration follows insertion order. A hit moves the path to the newest end.
+const cacheOrder = new Set<string>();
+function touchTrack(path: string) {
+  cacheOrder.delete(path);
+  cacheOrder.add(path);
+}
 
-const inFlightTrackFetches = new Set<string>();
+const inFlightTrackFetches = new Map<string, Promise<void>>();
 let pendingFetchPaths = new Set<string>();
 let fetchTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -270,15 +274,13 @@ function pinnedCachePaths(): Set<string> {
 function maybeEvictCache() {
   if (trackCache.size <= TRACK_CACHE_LIMIT) return;
   const pinned = pinnedCachePaths();
-  const candidates = [...trackCache.keys()].filter(p => !pinned.has(p));
-  candidates.sort((a, b) => (cacheAccessTick.get(a) ?? 0) - (cacheAccessTick.get(b) ?? 0));
   const target = Math.floor(TRACK_CACHE_LIMIT * 0.9);
-  let toRemove = trackCache.size - target;
-  for (const path of candidates) {
-    if (toRemove <= 0) break;
+  let remaining = trackCache.size - target;
+  for (const path of cacheOrder) {
+    if (pinned.has(path)) continue;
+    cacheOrder.delete(path);
     trackCache.delete(path);
-    cacheAccessTick.delete(path);
-    toRemove--;
+    if (--remaining === 0) break;
   }
 }
 
@@ -292,7 +294,7 @@ function cacheTrack(track: TrackMetadata) {
   } else {
     trackCache.set(track.file_path, track);
   }
-  cacheAccessTick.set(track.file_path, ++cacheTick);
+  touchTrack(track.file_path);
   maybeEvictCache();
 }
 
@@ -304,13 +306,19 @@ function flushTrackFetches() {
   fetchTimer = null;
   const batch = pendingFetchPaths;
   pendingFetchPaths = new Set();
-  const paths = [...batch].filter(p => !trackCache.has(p));
+  const paths = [...batch].filter(p => !trackCache.has(p) && !inFlightTrackFetches.has(p));
   if (paths.length === 0) return;
-  for (const p of paths) inFlightTrackFetches.add(p);
-  invoke<TrackMetadata[]>("library_get_tracks_by_paths", { paths })
-    .then(tracks => { cacheTracks(tracks); })
+  void requestTrackBatch(paths);
+}
+
+// The catalog, cover gate and playback queue can ask for the same paths in one frame.
+function requestTrackBatch(paths: string[]): Promise<void> {
+  const request = invoke<TrackMetadata[]>("library_get_tracks_by_paths", { paths })
+    .then(cacheTracks)
     .catch(() => {})
     .finally(() => { for (const p of paths) inFlightTrackFetches.delete(p); });
+  for (const p of paths) inFlightTrackFetches.set(p, request);
+  return request;
 }
 
 function scheduleTrackFetch(filePath: string) {
@@ -323,7 +331,7 @@ function scheduleTrackFetch(filePath: string) {
 function getTrackByPath(filePath: string): TrackMetadata | undefined {
   const hit = trackCache.get(filePath);
   if (hit) {
-    cacheAccessTick.set(filePath, ++cacheTick);
+    touchTrack(filePath);
     return hit;
   }
   scheduleTrackFetch(filePath);
@@ -336,19 +344,22 @@ function getTrackByPath(filePath: string): TrackMetadata | undefined {
  */
 function peekTrackByPath(filePath: string): TrackMetadata | undefined {
   const hit = trackCache.get(filePath);
-  if (hit) cacheAccessTick.set(filePath, ++cacheTick);
+  if (hit) touchTrack(filePath);
   return hit;
 }
 
 /** Explicit batch materialization of paths (e.g. a visible catalog window). */
 async function fetchTracksByPaths(paths: string[]): Promise<TrackMetadata[]> {
-  const missing = paths.filter(p => !trackCache.has(p));
-  if (missing.length > 0) {
-    try {
-      const tracks = await invoke<TrackMetadata[]>("library_get_tracks_by_paths", { paths: missing });
-      cacheTracks(tracks);
-    } catch {}
+  const missing = new Set<string>();
+  const pending = new Set<Promise<void>>();
+  for (const path of paths) {
+    if (trackCache.has(path)) continue;
+    const request = inFlightTrackFetches.get(path);
+    if (request) pending.add(request);
+    else missing.add(path);
   }
+  if (missing.size) pending.add(requestTrackBatch([...missing]));
+  if (pending.size) await Promise.all(pending);
   return paths.map(p => trackCache.get(p)).filter((t): t is TrackMetadata => !!t);
 }
 
@@ -846,7 +857,6 @@ function createPlayer() {
       isLoading.value = true;
       errorMessage.value = "";
       await initFolders();
-      await invoke("library_cleanup");
       catalogPaths.value = await invoke<string[]>("library_get_catalog_paths", {});
       if (isCatalogActiveSource()) sourcePaths.value = catalogPaths.value;
       shuffled.value = false;
@@ -881,8 +891,8 @@ function createPlayer() {
 
   async function rescanOnStartup() {
     try {
-      await invoke("library_rescan");
-      await refreshLibrary();
+      const changed = await invoke<boolean>("library_rescan");
+      if (changed) await refreshLibrary();
     } catch {
     }
   }
@@ -1437,7 +1447,7 @@ function createPlayer() {
       startSmoothProgress();
     }
 
-    void rescanOnStartup();
+    setTimeout(() => { void rescanOnStartup(); }, 1500);
 
     stopTrackEndedListener = await listen<string>("track_ended", (event) => {
       void handleTrackNaturallyEnded(event.payload);

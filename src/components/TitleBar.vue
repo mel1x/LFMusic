@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent } from 'vue';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -9,7 +9,7 @@ import MinimizeIcon from './Icons/MinimizeIcon.vue';
 import CloseIcon from './Icons/CloseIcon.vue';
 import GithubIcon from './Icons/GithubIcon.vue';
 import HeartIcon from './Icons/HeartIcon.vue';
-import DonateModal from './DonateModal.vue';
+const DonateModal = defineAsyncComponent(() => import('./DonateModal.vue'));
 import DownloadQueueIndicator from './DownloadQueueIndicator.vue';
 import TitleSearch from './TitleSearch.vue';
 
@@ -22,7 +22,7 @@ import { activeHoliday, holidayModalOpen } from '../composables/useHoliday';
 import { useUpdater } from '../composables/useUpdater';
 import { holidayBadgeSvg } from '../utils/holidayArt';
 import { splitArtistsList } from '../utils/format';
-import { vLiveWidth } from '../directives/live';
+import { vLiveShiftX } from '../directives/live';
 import { frameLoop } from '../utils/frameLoop';
 
 interface AudioFeatureProgressPayload {
@@ -41,6 +41,8 @@ const { loadPlaylists } = usePlaylists();
 let unlistenCredits: UnlistenFn | undefined;
 const updater = useUpdater();
 const donateOpen = ref(false);
+const donateMounted = ref(false);
+watch(donateOpen, (v) => { if (v) donateMounted.value = true; });
 
 const hatEl = ref<HTMLElement | null>(null);
 const controlsEl = ref<HTMLElement | null>(null);
@@ -291,7 +293,7 @@ const closeWindow = () => win.close();
                 :aria-label="featureProgressAriaLabel"
             >
                 <div class="featureWorkerTrack">
-                    <div class="featureWorkerFill" v-live-width="liveDisplayPercent"></div>
+                    <div class="featureWorkerFill" v-live-shift-x="liveDisplayPercent"></div>
                 </div>
                 <span class="featureWorkerPercent">{{ displayPercentRounded }}%</span>
                 <div class="featureWorkerTooltip" role="tooltip">
@@ -393,7 +395,7 @@ const closeWindow = () => win.close();
             <button class="controlsButton" @click="maximizeWindow"><MaximizeIcon /></button>
             <button class="controlsButton close" @click="closeWindow"><CloseIcon /></button>
         </div>
-        <DonateModal :open="donateOpen" @close="donateOpen = false" />
+        <DonateModal v-if="donateMounted" :open="donateOpen" @close="donateOpen = false" />
     </div>
 </template>
 
@@ -489,10 +491,11 @@ const closeWindow = () => win.close();
 }
 .featureWorkerFill {
     height: 100%;
-    min-width: 4px;
+    width: 100%;
+    transform: translate3d(-100%, 0, 0);
     border-radius: inherit;
     background: hsla(var(--accent-h), min(calc(var(--accent-s) + 16% * var(--accent-k, 1)), 100%), 68%, 0.95);
-    /* Width is driven by script; a CSS width transition would double the smoothing. */
+    /* Transform is driven by script; a CSS transition would double the smoothing. */
     transition: background var(--duration-hover) var(--ease-smooth);
 }
 .featureWorkerPercent {

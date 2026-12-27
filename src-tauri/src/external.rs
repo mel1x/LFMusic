@@ -4,7 +4,6 @@
 pub mod discovery;
 pub mod credits;
 
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -2050,12 +2049,23 @@ pub fn artist_tracks(id: u64, releases: &[DeezerRelease]) -> Result<Vec<ArtistRe
     let mut tracks = Vec::new();
     // Keep only a few requests in flight so large catalogs do not crowd out search.
     for batch in releases.chunks(4) {
-        let pages = batch
-            .par_iter()
-            .map(|release| {
-                deezer_catalog_items::<DeezerReleaseTrack>(&format!("album/{}/tracks", release.id))
-            })
-            .collect::<Vec<_>>();
+        let pages = std::thread::scope(|s| {
+            let handles: Vec<_> = batch
+                .iter()
+                .map(|release| {
+                    s.spawn(move || {
+                        deezer_catalog_items::<DeezerReleaseTrack>(&format!(
+                            "album/{}/tracks",
+                            release.id
+                        ))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("Worker thread panicked".into())))
+                .collect::<Vec<_>>()
+        });
         for (release, page) in batch.iter().zip(pages) {
             tracks.extend(page?.into_iter().map(|track| (release, track)));
         }
@@ -2715,10 +2725,21 @@ pub fn load_cached_artist_images(app_data_dir: &Path) -> Vec<CachedArtistImage> 
     ARTIST_IMAGES.ensure_version(app_data_dir);
     let manifest = ARTIST_IMAGES.load_manifest(app_data_dir);
     let dir = ARTIST_IMAGES.dir(app_data_dir);
+    let existing: HashSet<std::ffi::OsString> = fs::read_dir(&dir)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
     manifest
         .iter()
         .filter(|(_, rec)| rec.status == "ok")
-        .filter(|(_, rec)| rec.file.as_ref().is_some_and(|f| dir.join(f).exists()))
+        .filter(|(_, rec)| {
+            rec.file
+                .as_ref()
+                .is_some_and(|f| existing.contains(std::ffi::OsStr::new(f)))
+        })
         .map(|(key, rec)| CachedArtistImage {
             artist_key: key.clone(),
             url: ARTIST_IMAGES.url(key, rec.fetched_secs),

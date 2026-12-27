@@ -473,9 +473,15 @@ fn get_track_lyrics(file_path: String) -> Option<String> {
     })
 }
 
-// Polled reads are async, so they do not stall the window while player_play holds the write lock.
+// Polled reads take a shared lock first and escalate to a write lock only when the sink ended.
 #[tauri::command(async)]
 fn player_get_status(state: State<PlayerState>) -> Result<PlayerStatus, String> {
+    {
+        let player = state.read()?;
+        if !player.needs_finish_poll() {
+            return Ok(player.get_status_readonly());
+        }
+    }
     let mut player = state.write()?;
     Ok(player.get_status())
 }
@@ -745,16 +751,17 @@ fn library_cleanup(state: State<LibraryState>) -> Result<usize, String> {
 }
 
 #[tauri::command]
-async fn library_rescan(app: tauri::AppHandle) -> Result<(), String> {
+async fn library_rescan(app: tauri::AppHandle) -> Result<bool, String> {
     run_blocking(move || {
         let separators = settings::get_artist_separators(&app.state::<SettingsState>());
-        MusicLibrary::rescan_all_unlocked(
+        let changed = MusicLibrary::rescan_all_unlocked(
             &app.state::<LibraryState>().0,
             &separators,
             Some(audio_feature_progress_emitter(app.clone())),
             scan_progress_emitter(app.clone()),
         )?;
-        external::credits::start(&app, false)
+        external::credits::start(&app, false)?;
+        Ok(changed)
     })
     .await
 }
@@ -1889,7 +1896,7 @@ fn taskbar_set_modes(app: tauri::AppHandle, shuffled: bool, repeat_track: bool) 
     taskbar::set_modes(&app, shuffled, repeat_track);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn taskbar_set_covers(
     app: tauri::AppHandle,
     prev: Option<String>,
@@ -2298,7 +2305,7 @@ fn spawn_track_end_watcher(app: tauri::AppHandle, signal: Arc<SinkEndSignal>) {
     std::thread::Builder::new()
         .name("track-end-watcher".into())
         .spawn(move || loop {
-            signal.wait(Duration::from_millis(500));
+            signal.wait_for_finish();
             let player_state = app.state::<PlayerState>();
             let finished_path = match player_state.0.write() {
                 Ok(mut player) => player.poll_finished(),
@@ -2375,7 +2382,7 @@ pub fn run() {
                 let s = app.state::<SettingsState>();
                 settings::get_artist_separators(&s)
             };
-            if let Err(e) = library.rebuild_artist_playlists(&separators) {
+            if let Err(e) = library.ensure_artist_playlists(&separators) {
                 eprintln!("Ошибка инициализации плейлистов исполнителей: {}", e);
             }
 
@@ -2413,9 +2420,21 @@ pub fn run() {
                 .find(|w| w.label == "main")
                 .cloned()
                 .expect("Нет конфигурации главного окна");
-            tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
-                .devtools(dev_mode)
-                .build()?;
+            let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &window_config)?
+                .devtools(dev_mode);
+            #[cfg(target_os = "windows")]
+            let builder = builder.additional_browser_args(
+                "--disable-background-networking \
+                 --disable-component-update \
+                 --disable-domain-reliability \
+                 --disable-sync \
+                 --disable-translate \
+                 --disable-speech-api \
+                 --renderer-process-limit=1 \
+                 --disk-cache-size=33554432 \
+                 --disable-features=msEdgeMouseGestureSupported,msEdgeMiniMenu,msEdgeVisualSearch,AutofillServerCommunication,Translate,OptimizationHints,MediaRouter"
+            );
+            builder.build()?;
 
             window_state::restore_main_window_geometry(app, &app_data_dir);
 

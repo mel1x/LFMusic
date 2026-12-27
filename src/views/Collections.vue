@@ -97,17 +97,17 @@ function playlistCoverFor(pl: PlaylistInfo): string {
     if (first?.cover_art) return first.cover_art;
     return playlistCovers.value[pl.id] || defaultCover;
 }
-function albumCoverFor(album: AlbumEntry): string {
+function albumCoverFor(album: CardEntry): string {
     const custom = getCustomCover('album', album.name);
     if (custom) return custom;
-    return album.cover || defaultTrackCover;
+    return firstTrack(album)?.cover_art || defaultTrackCover;
 }
-function artistCoverFor(artist: ArtistEntry): string {
+function artistCoverFor(artist: CardEntry): string {
     const custom = getCustomCover('artist', artist.name);
     if (custom) return custom;
     const external = avatarFor(artist.name);
     if (external) return external;
-    return artist.cover || defaultTrackCover;
+    return firstTrack(artist)?.cover_art || defaultTrackCover;
 }
 
 const playlistsLine = useScrollLine(210, 16);
@@ -135,53 +135,26 @@ function refreshAllCovers() {
     }
 }
 
-interface AlbumEntry {
+// Sorting must not subscribe to every track or schedule offscreen metadata reads.
+interface CardEntry {
     id: number;
     name: string;
-    cover: string | null;
-    artist: string;
-    trackCount: number;
-    firstPath: string | null;
-}
-
-interface ArtistEntry {
-    id: number;
-    name: string;
-    cover: string | null;
     firstPath: string | null;
     trackCount: number;
 }
 
-const albums = computed<AlbumEntry[]>(() => {
-    return albumPlaylists.value
-        .map(pl => {
-            const t = pl.first_file_path ? getTrackByPath(pl.first_file_path) : undefined;
-            return {
-                id: pl.id,
-                name: pl.name,
-                cover: t?.cover_art ?? null,
-                artist: t?.artist || 'Неизвестный исполнитель',
-                trackCount: pl.track_count,
-                firstPath: pl.first_file_path,
-            };
-        })
-        .sort((a, b) => a.name.localeCompare(b.name));
-});
+function cardEntry(pl: PlaylistInfo): CardEntry {
+    return { id: pl.id, name: pl.name, firstPath: pl.first_file_path, trackCount: pl.track_count };
+}
 
-const artists = computed<ArtistEntry[]>(() => {
-    return artistPlaylists.value
-        .map(pl => {
-            const t = pl.first_file_path ? getTrackByPath(pl.first_file_path) : undefined;
-            return {
-                id: pl.id,
-                name: pl.name,
-                cover: t?.cover_art ?? null,
-                firstPath: pl.first_file_path,
-                trackCount: pl.track_count,
-            };
-        })
-        .sort((a, b) => b.trackCount - a.trackCount || a.name.localeCompare(b.name));
-});
+const albums = computed(() => albumPlaylists.value.map(cardEntry)
+    .sort((a, b) => a.name.localeCompare(b.name)));
+const artists = computed(() => artistPlaylists.value.map(cardEntry)
+    .sort((a, b) => b.trackCount - a.trackCount || a.name.localeCompare(b.name)));
+
+function firstTrack(card: CardEntry) {
+    return card.firstPath ? getTrackByPath(card.firstPath) : undefined;
+}
 
 const VISIBLE_INITIAL = 18;
 const VISIBLE_STEP = 12;
@@ -209,21 +182,6 @@ function onArtistsScroll() {
     }
 }
 
-function requestCoversForCards() {
-    const pending: TrackMetadata[] = [];
-    for (const a of visibleSortedAlbums.value) {
-        if (!a.firstPath) continue;
-        const t = getTrackByPath(a.firstPath);
-        if (t && !t.cover_art) pending.push(t);
-    }
-    for (const a of visibleArtists.value) {
-        if (!a.firstPath) continue;
-        const t = getTrackByPath(a.firstPath);
-        if (t && !t.cover_art) pending.push(t);
-    }
-    if (pending.length) loadCoversForTracks(pending);
-}
-
 const dataReady = ref(collectionsLoadedOnce);
 
 onMounted(async () => {
@@ -236,7 +194,6 @@ onMounted(async () => {
     collectionsLoadedOnce = true;
     dataReady.value = true;
     refreshAllCovers();
-    requestCoversForCards();
 });
 
 onUnmounted(() => {
@@ -264,7 +221,6 @@ watch(
             if (current) continue;
             refreshCoverFor(pl);
         }
-        requestCoversForCards();
     },
 );
 
@@ -274,7 +230,6 @@ watch(
         await nextTick();
         albumsLine.observe();
         artistsLine.observe();
-        requestCoversForCards();
     },
 );
 
@@ -297,7 +252,7 @@ function openPlaylist(pl: PlaylistInfo) {
     router.push(`/playlist/${pl.id}`);
 }
 
-function openAlbum(album: AlbumEntry) {
+function openAlbum(album: CardEntry) {
     router.push(`/album/${encodeURIComponent(album.name)}`);
 }
 
@@ -371,16 +326,16 @@ function toggleAlbumPin(name: string) {
     togglePin({ kind: 'album', key: name, name });
 }
 
-function onToggleAlbumPinClick(e: MouseEvent, album: AlbumEntry) {
+function onToggleAlbumPinClick(e: MouseEvent, album: CardEntry) {
     e.stopPropagation();
     toggleAlbumPin(album.name);
 }
 
-function isAlbumActive(album: AlbumEntry) {
+function isAlbumActive(album: CardEntry) {
     return activePlaylistSource.value === `album:${album.name}`;
 }
 
-async function onPlayAlbum(e: MouseEvent, album: AlbumEntry) {
+async function onPlayAlbum(e: MouseEvent, album: CardEntry) {
     e.stopPropagation();
     await playSource(`album:${album.name}`, album.id);
 }
@@ -392,7 +347,9 @@ const sortedArtists = computed(() => sortByTopOrder(artists.value, artistTopOrde
 const visibleSortedAlbums = computed(() => sortedAlbums.value.slice(0, visibleAlbumsCount.value));
 const visibleArtists = computed(() => sortedArtists.value.slice(0, visibleArtistsCount.value));
 
-watch([visibleSortedAlbums, visibleArtists], () => requestCoversForCards());
+watch([catalogCount, () => [...visibleSortedAlbums.value, ...visibleArtists.value].map(firstTrack)], ([, tracks]) => {
+    loadCoversForTracks(tracks.filter((t): t is TrackMetadata => !!t));
+}, { immediate: true });
 
 // Arm only once the track cache returns objects: on first launch playlists can load before the
 // catalog.
@@ -420,9 +377,9 @@ const { ready: coversReady } = useCoverGate(() => {
     return out;
 }, { timeout: 10000, armed: () => gateArmed.value });
 
-const albumMenu = ref<{ x: number; y: number; album: AlbumEntry; centerX: boolean } | null>(null);
+const albumMenu = ref<{ x: number; y: number; album: CardEntry; centerX: boolean } | null>(null);
 
-function openAlbumMenu(e: MouseEvent, album: AlbumEntry) {
+function openAlbumMenu(e: MouseEvent, album: CardEntry) {
     e.stopPropagation();
     if (albumMenu.value?.album.name === album.name) {
         albumMenu.value = null;
@@ -431,13 +388,13 @@ function openAlbumMenu(e: MouseEvent, album: AlbumEntry) {
     albumMenu.value = { ...menuAnchorBelow(e), album, centerX: true };
 }
 
-function openAlbumMenuFromCover(e: MouseEvent, album: AlbumEntry) {
+function openAlbumMenuFromCover(e: MouseEvent, album: CardEntry) {
     e.preventDefault();
     e.stopPropagation();
     albumMenu.value = { x: e.clientX, y: e.clientY, album, centerX: false };
 }
 
-function onMoveAlbumToTopFromMenu(album: AlbumEntry) {
+function onMoveAlbumToTopFromMenu(album: CardEntry) {
     moveAlbumToTop(album.name);
 }
 
@@ -449,23 +406,23 @@ function toggleArtistPin(name: string) {
     togglePin({ kind: 'artist', key: name, name });
 }
 
-function onToggleArtistPinClick(e: MouseEvent, artist: ArtistEntry) {
+function onToggleArtistPinClick(e: MouseEvent, artist: CardEntry) {
     e.stopPropagation();
     toggleArtistPin(artist.name);
 }
 
-function isArtistActive(artist: ArtistEntry) {
+function isArtistActive(artist: CardEntry) {
     return activePlaylistSource.value === `artist:${artist.name}`;
 }
 
-async function onPlayArtist(e: MouseEvent, artist: ArtistEntry) {
+async function onPlayArtist(e: MouseEvent, artist: CardEntry) {
     e.stopPropagation();
     await playSource(`artist:${artist.name}`, artist.id);
 }
 
-const artistMenu = ref<{ x: number; y: number; artist: ArtistEntry; centerX: boolean } | null>(null);
+const artistMenu = ref<{ x: number; y: number; artist: CardEntry; centerX: boolean } | null>(null);
 
-function openArtistMenu(e: MouseEvent, artist: ArtistEntry) {
+function openArtistMenu(e: MouseEvent, artist: CardEntry) {
     e.stopPropagation();
     if (artistMenu.value?.artist.name === artist.name) {
         artistMenu.value = null;
@@ -474,17 +431,17 @@ function openArtistMenu(e: MouseEvent, artist: ArtistEntry) {
     artistMenu.value = { ...menuAnchorBelow(e), artist, centerX: true };
 }
 
-function openArtistMenuFromCover(e: MouseEvent, artist: ArtistEntry) {
+function openArtistMenuFromCover(e: MouseEvent, artist: CardEntry) {
     e.preventDefault();
     e.stopPropagation();
     artistMenu.value = { x: e.clientX, y: e.clientY, artist, centerX: false };
 }
 
-function onMoveArtistToTopFromMenu(artist: ArtistEntry) {
+function onMoveArtistToTopFromMenu(artist: CardEntry) {
     moveArtistToTop(artist.name);
 }
 
-function openArtistPage(artist: ArtistEntry) {
+function openArtistPage(artist: CardEntry) {
     router.push(`/artist/${encodeURIComponent(artist.name)}`);
 }
 
@@ -548,7 +505,7 @@ function scrollToTop() {
                             @contextmenu="openPlaylistMenuFromCover($event, pl)"
                         >
                             <FavoritesCover v-if="isFavoritesPl(pl)" class="cover" />
-                            <AnimatedCover v-else class="cover" :src="playlistCoverFor(pl)" />
+                            <AnimatedCover v-else class="cover" sizes="240px" :src="playlistCoverFor(pl)" />
                             <button
                                 class="overlayBtn pinBtn"
                                 :class="{ active: isPinned(pl.id) }"
@@ -614,7 +571,7 @@ function scrollToTop() {
                         :class="{ menuOpen: albumMenu?.album.name === album.name }"
                         @contextmenu="openAlbumMenuFromCover($event, album)"
                     >
-                        <AnimatedCover class="cover" :src="albumCoverFor(album)" />
+                        <AnimatedCover class="cover" sizes="240px" :src="albumCoverFor(album)" />
                         <button
                             class="overlayBtn pinBtn"
                             :class="{ active: isAlbumPinned(album.name) }"
@@ -646,7 +603,7 @@ function scrollToTop() {
                         </button>
                     </div>
                     <div v-truncate class="title">{{ album.name }}</div>
-                    <div v-truncate class="subtitle">{{ album.artist }}</div>
+                    <div v-truncate class="subtitle">{{ firstTrack(album)?.artist || 'Неизвестный исполнитель' }}</div>
                 </div>
             </div>
         </div>
@@ -674,7 +631,7 @@ function scrollToTop() {
                         :class="{ menuOpen: artistMenu?.artist.name === artist.name }"
                         @contextmenu="openArtistMenuFromCover($event, artist)"
                     >
-                        <AnimatedCover class="artistCover" :src="artistCoverFor(artist)" />
+                        <AnimatedCover class="artistCover" sizes="240px" :src="artistCoverFor(artist)" />
                         <button
                             class="overlayBtn pinBtn"
                             :class="{ active: isArtistPinned(artist.name) }"

@@ -283,6 +283,10 @@ pub fn restore_main_window_geometry(app: &tauri::App, app_data_dir: &Path) {
             }
             schedule_save(&save_due, &window_for_events, &app_data_dir);
         }
+        #[cfg(windows)]
+        WindowEvent::Focused(true) => {
+            webview_memory::follow_minimized(&window_for_events);
+        }
         _ => {}
     });
 
@@ -340,6 +344,7 @@ mod webview_memory {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC,
     };
     use windows::core::Interface;
 
@@ -350,17 +355,30 @@ mod webview_memory {
         if LOW.swap(minimized, Ordering::Relaxed) == minimized {
             return;
         }
+        let focused = !minimized && window.is_focused().unwrap_or(false);
         let level = if minimized {
             COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
         } else {
             COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
         };
         let _ = window.with_webview(move |webview| unsafe {
+            let controller = webview.controller();
+            if minimized {
+                // Hide before lowering memory target so Chromium sets document.hidden = true,
+                // stops rAF/compositor rendering, and can discard GPU surfaces.
+                let _ = controller.SetIsVisible(false);
+            }
             // ICoreWebView2_19 needs WebView2 Runtime 1.0.2210+; older runtimes skip this.
-            if let Ok(core) = webview.controller().CoreWebView2()
+            if let Ok(core) = controller.CoreWebView2()
                 && let Ok(core19) = core.cast::<ICoreWebView2_19>()
             {
                 let _ = core19.SetMemoryUsageTargetLevel(level);
+            }
+            if !minimized {
+                let _ = controller.SetIsVisible(true);
+                if focused {
+                    let _ = controller.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+                }
             }
         });
     }

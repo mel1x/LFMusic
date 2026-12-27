@@ -8,11 +8,20 @@ const trackRef = ref<HTMLElement | null>(null);
 const isScrollable = ref(false);
 
 let hideTimer: ReturnType<typeof setTimeout> | null = null;
+let thumbRaf: number | null = null;
 let isDragging = false;
 let dragStartY = 0;
 let dragStartScrollTop = 0;
 let resizeObserver: ResizeObserver | null = null;
 let mutationObserver: MutationObserver | null = null;
+
+function scheduleUpdateThumb() {
+  if (thumbRaf !== null) return;
+  thumbRaf = requestAnimationFrame(() => {
+    thumbRaf = null;
+    void updateThumb();
+  });
+}
 
 async function updateThumb() {
   const el = mainRef.value;
@@ -20,15 +29,18 @@ async function updateThumb() {
 
   const { scrollTop, scrollHeight, clientHeight } = el;
   const maxScroll = Math.max(0, scrollHeight - clientHeight);
-  
-  isScrollable.value = maxScroll > 2;
-  
-  if (!isScrollable.value) {
+  const wasScrollable = isScrollable.value;
+  const nextScrollable = maxScroll > 2;
+  isScrollable.value = nextScrollable;
+
+  if (!nextScrollable) {
     if (thumbRef.value) thumbRef.value.style.opacity = '0';
     return;
   }
 
-  await nextTick();
+  if (!wasScrollable) {
+    await nextTick();
+  }
 
   const thumb = thumbRef.value;
   const track = trackRef.value;
@@ -62,7 +74,7 @@ function showThumbTemporary() {
 }
 
 function onScroll() {
-  updateThumb();
+  scheduleUpdateThumb();
   showThumbTemporary();
 }
 
@@ -126,15 +138,23 @@ onMounted(() => {
   updateThumb();
   
   if (mainRef.value) {
-    resizeObserver = new ResizeObserver(() => updateThumb());
+    resizeObserver = new ResizeObserver(scheduleUpdateThumb);
     resizeObserver.observe(mainRef.value);
 
-    mutationObserver = new MutationObserver(() => updateThumb());
+    mutationObserver = new MutationObserver(scheduleUpdateThumb);
     mutationObserver.observe(mainRef.value, { childList: true, subtree: true, characterData: true });
   }
 });
 
 onBeforeUnmount(() => {
+  if (thumbRaf !== null) {
+    cancelAnimationFrame(thumbRaf);
+    thumbRaf = null;
+  }
+  if (hideTimer) {
+    clearTimeout(hideTimer);
+    hideTimer = null;
+  }
   document.removeEventListener('mousemove', onDragMove);
   document.removeEventListener('mouseup', onDragEnd);
   

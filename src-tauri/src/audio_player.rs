@@ -61,6 +61,7 @@ pub struct TrackMetadata {
     pub danceability: Option<f32>,
     pub spectral_centroid: Option<f32>,
     pub key: Option<String>,
+    #[serde(skip)]
     pub audio_fingerprint: Option<String>,
     /// Embedded cover present; cached in `tracks.has_cover`. Internal only.
     #[serde(skip)]
@@ -505,7 +506,7 @@ impl Source for SymphoniaSource {
 }
 
 /// Ring-buffer depth in decoded packet-blocks (FLAC ~4096 frames, MP3 ~1152, Opus ~960 per block).
-const DECODE_QUEUE_BLOCKS: usize = 64;
+const DECODE_QUEUE_BLOCKS: usize = 20;
 
 /// Pipelined source: decoding runs on an `audio-decode` thread into a bounded queue. Dropping the
 /// source closes `rx`, so the thread exits on its own.
@@ -842,7 +843,7 @@ type FadeRequest = Arc<OnceLock<(MixProfile, f64)>>;
 /// Atomic "sink empty" flag for lock-free status reads, plus a condvar for the track-end watcher.
 pub struct SinkEndSignal {
     empty: AtomicBool,
-    lock: Mutex<()>,
+    pending: Mutex<bool>,
     cvar: Condvar,
 }
 
@@ -850,19 +851,22 @@ impl SinkEndSignal {
     fn new(initially_empty: bool) -> Self {
         Self {
             empty: AtomicBool::new(initially_empty),
-            lock: Mutex::new(()),
+            pending: Mutex::new(false),
             cvar: Condvar::new(),
         }
     }
 
     fn set_playing(&self) {
         self.empty.store(false, Ordering::Relaxed);
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = false;
     }
 
-    /// Marks the sink empty and wakes anyone blocked in `wait`.
+    /// Marks the sink empty and wakes anyone blocked in `wait_for_finish`.
     fn set_finished(&self) {
         self.empty.store(true, Ordering::Relaxed);
-        let guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = true;
         self.cvar.notify_all();
         drop(guard);
     }
@@ -871,10 +875,13 @@ impl SinkEndSignal {
         self.empty.load(Ordering::Relaxed)
     }
 
-    /// Blocks until `set_finished` or `timeout` (safety net against a lost wakeup).
-    pub fn wait(&self, timeout: Duration) {
-        let guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = self.cvar.wait_timeout(guard, timeout);
+    /// Blocks until `set_finished` fires (zero idle wakeups).
+    pub fn wait_for_finish(&self) {
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        while !*guard {
+            guard = self.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+        *guard = false;
     }
 }
 
@@ -1582,9 +1589,10 @@ impl AudioPlayer {
         std::thread::Builder::new()
             .name("audio-output".into())
             .spawn(move || {
+                // Unblock startup immediately; device detection completes before any AudioCmd runs.
+                let _ = init_tx.send(Ok(()));
                 let (device_name, profile) = crate::enhance::detect_output_device();
                 enhance_for_thread.set_detected(device_name, profile);
-                let _ = init_tx.send(Ok(()));
                 audio_thread_loop(
                     cmd_rx,
                     eq_for_thread,
@@ -2020,15 +2028,22 @@ impl AudioPlayer {
         }
     }
 
-    pub fn get_status(&mut self) -> PlayerStatus {
-        self.poll_finished();
+    pub fn needs_finish_poll(&self) -> bool {
+        self.state == PlaybackState::Playing && self.is_sink_empty()
+    }
 
+    pub fn get_status_readonly(&self) -> PlayerStatus {
         PlayerStatus {
             state: self.state,
             volume: self.volume,
             position_secs: self.get_position(),
             current_file_path: self.current_track.as_ref().map(|t| t.file_path.clone()),
         }
+    }
+
+    pub fn get_status(&mut self) -> PlayerStatus {
+        self.poll_finished();
+        self.get_status_readonly()
     }
 
     pub fn set_eq_bands(&self, bands: Vec<f32>) {

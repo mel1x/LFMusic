@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { goBackOrHome } from '../router';
 import PlayIcon from '../components/Icons/PlayIcon.vue';
@@ -19,14 +19,14 @@ import AnimatedCover from '../components/AnimatedCover.vue';
 import MobileScrollHeader from '../components/MobileScrollHeader.vue';
 import LoadingSpinner from '../components/LoadingSpinner.vue';
 import { useCustomCovers } from '../composables/useCustomCovers';
+import { useGridCovers } from '../composables/useGridCovers';
 import { useCoverGate } from '../composables/useCoverGate';
 
 const router = useRouter();
 const route = useRoute();
 const {
-    catalogCount,
     getTrackByPath,
-    loadCoversForTracks,
+    peekTrackByPath,
     isPlaying,
     activePlaylistSource,
 } = usePlayer();
@@ -39,6 +39,7 @@ interface AlbumEntry {
     name: string;
     trackCount: number;
     firstPath: string | null;
+    firstArtist?: string;
 }
 
 // Do not read track fields here: a cover load then re-renders only its card.
@@ -49,6 +50,7 @@ const albums = computed<AlbumEntry[]>(() => {
             name: pl.name,
             trackCount: pl.track_count,
             firstPath: pl.first_file_path,
+            firstArtist: pl.first_artist,
         }))
         .sort((a, b) => a.name.localeCompare(b.name));
 });
@@ -57,7 +59,7 @@ const { getCustomCover } = useCustomCovers();
 
 function coverFor(path: string | null): string | null {
     if (!path) return null;
-    return getTrackByPath(path)?.cover_art ?? null;
+    return peekTrackByPath(path)?.cover_art ?? null;
 }
 
 function albumCoverFor(album: AlbumEntry): string | null {
@@ -65,9 +67,9 @@ function albumCoverFor(album: AlbumEntry): string | null {
     if (custom) return custom;
     return coverFor(album.firstPath);
 }
-function artistFor(path: string | null): string {
-    if (!path) return 'Неизвестный исполнитель';
-    return getTrackByPath(path)?.artist || 'Неизвестный исполнитель';
+function artistFor(album: AlbumEntry): string {
+    const track = album.firstPath ? peekTrackByPath(album.firstPath) : undefined;
+    return track?.artist || album.firstArtist || 'Неизвестный исполнитель';
 }
 
 const dataReady = ref(false);
@@ -141,7 +143,7 @@ const filteredAlbums = computed(() => {
     return searchRanked(
         sortedAlbums.value,
         q,
-        (a) => [a.name, artistFor(a.firstPath)],
+        (a) => [a.name, artistFor(a)],
     );
 });
 
@@ -154,116 +156,7 @@ const { ready: coversReady } = useCoverGate(() =>
 );
 
 const gridEl = ref<HTMLElement | null>(null);
-let coverObs: IntersectionObserver | null = null;
-let resizeObs: ResizeObserver | null = null;
-let scrollRoot: HTMLElement | null = null;
-let lastBottomMargin = 600;
-const elPath = new WeakMap<HTMLElement, string>();
-const observedEls = new Set<HTMLElement>();
-
-function findScrollAncestor(el: HTMLElement): HTMLElement | null {
-    let node: HTMLElement | null = el.parentElement;
-    while (node) {
-        const oy = getComputedStyle(node).overflowY;
-        if (oy === 'auto' || oy === 'scroll') return node;
-        node = node.parentElement;
-    }
-    return null;
-}
-
-function onIntersect(entries: IntersectionObserverEntry[]) {
-    const pending: TrackMetadata[] = [];
-    for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        const path = elPath.get(entry.target as HTMLElement);
-        if (!path) continue;
-        const t = getTrackByPath(path);
-        if (t && !t.cover_art) pending.push(t);
-    }
-    if (pending.length) loadCoversForTracks(pending);
-}
-
-function buildObserver() {
-    if (coverObs) coverObs.disconnect();
-    coverObs = new IntersectionObserver(onIntersect, {
-        root: scrollRoot,
-        rootMargin: `0px 0px ${lastBottomMargin}px 0px`,
-    });
-    for (const el of observedEls) coverObs.observe(el);
-}
-
-function ensureObserver() {
-    if (!coverObs) buildObserver();
-}
-
-// Runs as a v-for function ref during render, before onMounted: create the observer lazily.
-function bindCard(el: any, album: AlbumEntry) {
-    if (!el) return;
-    if (!album.firstPath) return;
-    ensureObserver();
-    const prev = elPath.get(el);
-    if (prev === album.firstPath) return;
-    if (prev) {
-        coverObs!.unobserve(el);
-        observedEls.delete(el);
-    }
-    elPath.set(el, album.firstPath);
-    coverObs!.observe(el);
-    observedEls.add(el);
-}
-
-function measureRowHeight(): number {
-    if (!gridEl.value) return 0;
-    const card = gridEl.value.querySelector<HTMLElement>('.playlistItem');
-    if (!card) return 0;
-    const cardH = card.getBoundingClientRect().height;
-    if (cardH <= 0) return 0;
-    const rowGap = parseFloat(getComputedStyle(gridEl.value).rowGap || '0') || 0;
-    return cardH + rowGap;
-}
-
-function refreshMargin() {
-    const rowH = measureRowHeight();
-    if (rowH <= 0) return;
-    const bottom = Math.max(1, Math.round(rowH * 2));
-    if (bottom === lastBottomMargin && coverObs) return;
-    lastBottomMargin = bottom;
-    buildObserver();
-}
-
-onMounted(() => {
-    if (gridEl.value) {
-        scrollRoot = findScrollAncestor(gridEl.value);
-    }
-    buildObserver();
-    requestAnimationFrame(refreshMargin);
-    if (gridEl.value) {
-        resizeObs = new ResizeObserver(() => refreshMargin());
-        resizeObs.observe(gridEl.value);
-    }
-});
-
-onUnmounted(() => {
-    coverObs?.disconnect();
-    coverObs = null;
-    resizeObs?.disconnect();
-    resizeObs = null;
-    scrollRoot = null;
-    observedEls.clear();
-});
-
-watch(catalogCount, () => {
-    if (!gridEl.value) return;
-    ensureObserver();
-    refreshMargin();
-    const cards = gridEl.value.querySelectorAll<HTMLElement>('.playlistItem');
-    for (const el of cards) {
-        if (!elPath.has(el)) continue;
-        coverObs!.unobserve(el);
-        coverObs!.observe(el);
-        observedEls.add(el);
-    }
-});
+const { vGridCover } = useGridCovers(gridEl);
 
 function isAlbumActive(album: AlbumEntry) {
     return activePlaylistSource.value === `album:${album.name}`;
@@ -356,7 +249,7 @@ function scrollToTop() {
             <div class="grid" :class="{ gateHidden: !coversReady }" ref="gridEl">
             <div
                 v-for="album in filteredAlbums"
-                :ref="(el: any) => bindCard(el, album)"
+                v-grid-cover="album.firstPath"
                 :key="album.id"
                 class="playlistItem albumItem"
                 @click="openAlbum(album)"
@@ -366,7 +259,7 @@ function scrollToTop() {
                     :class="{ menuOpen: albumMenu?.album.name === album.name }"
                     @contextmenu="openAlbumMenuFromCover($event, album)"
                 >
-                    <AnimatedCover class="cover" :src="albumCoverFor(album) || defaultTrackCover" />
+                    <AnimatedCover class="cover" sizes="240px" :src="albumCoverFor(album) || defaultTrackCover" />
                     <button
                         class="overlayBtn pinBtn"
                         :class="{ active: isAlbumPinned(album.name) }"
@@ -398,7 +291,7 @@ function scrollToTop() {
                     </button>
                 </div>
                 <div v-truncate class="title">{{ album.name }}</div>
-                <div v-truncate class="subtitle">{{ artistFor(album.firstPath) }}</div>
+                <div v-truncate class="subtitle">{{ artistFor(album) }}</div>
             </div>
             </div>
         </div>

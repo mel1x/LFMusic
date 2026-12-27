@@ -69,7 +69,7 @@ mod imp {
     const ICON_SIZE: i32 = 32;
     const LEVEL_BRIGHT: u8 = 255;
     const LEVEL_DIM: u8 = 160;
-    const WORK_SIZE: u32 = 384;
+    const WORK_SIZE: u32 = 256;
 
     const DEFAULT_COVER: &[u8] = include_bytes!("../../src/assets/trackCover.webp");
 
@@ -81,10 +81,15 @@ mod imp {
     static TASKBAR_MSG: AtomicU32 = AtomicU32::new(0);
 
     type Img = RgbaImage;
+    #[derive(Clone)]
+    struct CoverSlot {
+        path: String,
+        img: Img,
+    }
     struct Covers {
-        prev: Option<Img>,
-        current: Option<Img>,
-        next: Option<Img>,
+        prev: Option<CoverSlot>,
+        current: Option<CoverSlot>,
+        next: Option<CoverSlot>,
     }
     static COVERS: Mutex<Covers> = Mutex::new(Covers {
         prev: None,
@@ -513,7 +518,7 @@ mod imp {
     /// Draws one cover at slot position `slot` (0 = center, +-1 = neighbors).
     fn draw_slot(
         canvas: &mut RgbaImage,
-        cover: &Option<Img>,
+        cover: &Option<CoverSlot>,
         slot: f32,
         step: f32,
         s: f32,
@@ -525,7 +530,7 @@ mod imp {
         let closeness = (1.0 - slot.abs()).clamp(0.0, 1.0);
         let scale = 1.0 + (play_scale - 1.0) * closeness;
         let size = (s * scale).round().clamp(1.0, ch as f32) as u32;
-        let img = prep_cover(src, size);
+        let img = prep_cover(&src.img, size);
         let xc = cw as f32 / 2.0 + slot * step;
         let x = (xc - size as f32 / 2.0).round() as i64;
         image::imageops::overlay(canvas, &img, x, 0);
@@ -554,7 +559,7 @@ mod imp {
         let (s, step) = layout(ch);
         let shift = if forward { -t } else { t };
 
-        let items: [(&Option<Img>, f32); 4] = if forward {
+        let items: [(&Option<CoverSlot>, f32); 4] = if forward {
             [
                 (&old.prev, -1.0),
                 (&old.current, 0.0),
@@ -873,7 +878,7 @@ mod imp {
             {
                 let mut g = WAKE.0.lock().unwrap();
                 while !any_anim_active() {
-                    g = WAKE.1.wait_timeout(g, Duration::from_millis(250)).unwrap().0;
+                    g = WAKE.1.wait(g).unwrap();
                 }
             }
             // 1ms timer resolution while animating: the default ~15.6ms sleep gives ~30fps with
@@ -894,6 +899,13 @@ mod imp {
                 }
             }
             push_frame();
+            if let Ok(mut old) = OLD_COVERS.lock() {
+                *old = Covers {
+                    prev: None,
+                    current: None,
+                    next: None,
+                };
+            }
             unsafe {
                 let _ = timeEndPeriod(1);
             }
@@ -992,8 +1004,18 @@ mod imp {
             return;
         }
 
-        let decode = |file_path: Option<String>| -> Option<Img> {
+        let existing = COVERS.lock().ok().map(|c| {
+            [c.prev.clone(), c.current.clone(), c.next.clone()]
+        });
+        let decode = |file_path: Option<String>| -> Option<CoverSlot> {
             let file_path = file_path?;
+            if let Some(ref slots) = existing {
+                for slot in slots.iter().flatten() {
+                    if slot.path == file_path {
+                        return Some(slot.clone());
+                    }
+                }
+            }
             let bytes = crate::thumbnails::cover_bytes(app, &file_path, 512)
                 .unwrap_or_else(|| DEFAULT_COVER.to_vec());
             let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
@@ -1001,10 +1023,10 @@ mod imp {
                 &img,
                 WORK_SIZE,
                 WORK_SIZE,
-                image::imageops::FilterType::Lanczos3,
+                image::imageops::FilterType::CatmullRom,
             );
             round_corners(&mut img, WORK_SIZE as f32 * 0.09);
-            Some(img)
+            Some(CoverSlot { path: file_path, img })
         };
         let has_current_track = current.is_some();
         let new = Covers {
@@ -1177,7 +1199,11 @@ mod imp {
         #[test]
         fn compose_draws_something_when_current_cover_is_set() {
             let solid = RgbaImage::from_pixel(WORK_SIZE, WORK_SIZE, image::Rgba([200, 50, 50, 255]));
-            let covers = Covers { prev: None, current: Some(solid), next: None };
+            let covers = Covers {
+                prev: None,
+                current: Some(CoverSlot { path: String::new(), img: solid }),
+                next: None,
+            };
             let canvas = compose(&covers, 200, 100, PLAY_SCALE);
             assert!(canvas.pixels().any(|p| p[3] > 0), "текущая обложка должна что-то нарисовать");
         }

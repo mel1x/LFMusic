@@ -13,6 +13,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { usePlayer, type TrackMetadata } from '../composables/usePlayer'
 import { usePlaySource } from '../composables/usePlaySource'
 import { usePlaylists, type PlaylistInfo } from '../composables/usePlaylists'
+import { useGridCovers } from '../composables/useGridCovers'
 import { searchRanked } from '../composables/useSearch'
 import { createRipple } from '../composables/useRipple'
 import { isPhoneViewport } from '../composables/usePlatform'
@@ -137,6 +138,7 @@ const {
     setPlaylistSource,
     loadCoversForTracks,
     getTrackByPath,
+    peekTrackByPath,
     cacheTracks,
     fetchTracksByPaths,
 } = usePlayer()
@@ -166,7 +168,6 @@ function artistCoverFor(name: string, fallback: string | null): string {
 interface ArtistResult {
     id: number
     name: string
-    cover: string | null
     firstPath: string | null
     trackCount: number
 }
@@ -174,11 +175,9 @@ interface ArtistResult {
 const artistResults = computed<ArtistResult[]>(() => {
     if (!hasQuery.value) return []
     const list = artistPlaylists.value.map(pl => {
-        const t = pl.first_file_path ? getTrackByPath(pl.first_file_path) : undefined
         return {
             id: pl.id,
             name: pl.name,
-            cover: t?.cover_art ?? null,
             firstPath: pl.first_file_path,
             trackCount: pl.track_count,
         }
@@ -246,7 +245,6 @@ function openArtist(a: ArtistResult) {
 interface AlbumResult {
     id: number
     name: string
-    cover: string | null
     artist: string
     firstPath: string | null
     trackCount: number
@@ -255,12 +253,11 @@ interface AlbumResult {
 const albumResults = computed<AlbumResult[]>(() => {
     if (!hasQuery.value) return []
     const list = albumPlaylists.value.map(pl => {
-        const t = pl.first_file_path ? getTrackByPath(pl.first_file_path) : undefined
+        const t = pl.first_file_path ? peekTrackByPath(pl.first_file_path) : undefined
         return {
             id: pl.id,
             name: pl.name,
-            cover: t?.cover_art ?? null,
-            artist: t?.artist || 'Неизвестный исполнитель',
+            artist: t?.artist || pl.first_artist || 'Неизвестный исполнитель',
             firstPath: pl.first_file_path,
             trackCount: pl.track_count,
         }
@@ -291,7 +288,7 @@ watch(query, async (q) => {
         const res = await invoke<TrackMetadata[]>('library_search', { query: q })
         if (reqId === trackSearchReqId) {
             cacheTracks(res)
-            trackResults.value = res.map(tr => getTrackByPath(tr.file_path) ?? tr)
+            trackResults.value = res.map(tr => peekTrackByPath(tr.file_path) ?? tr)
         }
     } catch {
         if (reqId === trackSearchReqId) trackResults.value = []
@@ -370,22 +367,10 @@ watch(renderedTracks, (tracks) => {
     if (tracks.length) loadCoversForTracks(tracks)
 }, { immediate: true })
 
-watch([albumResults, artistResults], () => {
-    const pending: TrackMetadata[] = []
-    for (const a of albumResults.value) {
-        if (a.firstPath) {
-            const t = getTrackByPath(a.firstPath)
-            if (t && !t.cover_art) pending.push(t)
-        }
-    }
-    for (const a of artistResults.value) {
-        if (a.firstPath) {
-            const t = getTrackByPath(a.firstPath)
-            if (t && !t.cover_art) pending.push(t)
-        }
-    }
-    if (pending.length) loadCoversForTracks(pending)
-})
+const { vGridCover } = useGridCovers()
+function resultCover(path: string | null) {
+    return path ? peekTrackByPath(path)?.cover_art ?? null : null
+}
 
 const { ready: coversReady } = useCoverGate(() => {
     const out: TrackMetadata[] = []
@@ -587,7 +572,7 @@ function scrollToTop() {
                         class="topArtistCard"
                         @click="openArtist(a)"
                     >
-                        <AnimatedCover class="topArtistAvatar" :src="artistCoverFor(a.name, a.cover)" />
+                        <AnimatedCover class="topArtistAvatar" sizes="240px" :src="artistCoverFor(a.name, a.cover)" />
                         <div v-truncate class="topArtistName">{{ a.name }}</div>
                         <div class="topArtistMeta">{{ listenCountText(a.listens) }}</div>
                     </div>
@@ -643,12 +628,13 @@ function scrollToTop() {
                     >
                         <div
                             v-for="a in artistResults"
+                            v-grid-cover="a.firstPath"
                             :key="a.id"
                             class="artistBadge"
                             @click="openArtist(a)"
                             v-tooltip="'Открыть подборку исполнителя'"
                         >
-                            <AnimatedCover class="artistAvatar" :src="artistCoverFor(a.name, a.cover)" />
+                            <AnimatedCover class="artistAvatar" sizes="240px" :src="artistCoverFor(a.name, resultCover(a.firstPath))" />
                             <span v-truncate class="artistBadgeName">{{ a.name }}</span>
                         </div>
                     </div>
@@ -684,13 +670,14 @@ function scrollToTop() {
                     @scroll="albumsLine.onScroll"
                 >
                     <div
-                        v-for="album in albumResults"
+                            v-for="album in albumResults"
+                            v-grid-cover="album.firstPath"
                             :key="album.id"
                             class="playlistItem albumItem"
                             @click="openAlbum(album)"
                         >
                         <div class="coverWrap">
-                            <AnimatedCover class="cover" :src="albumCoverFor(album.name, album.cover)" />
+                            <AnimatedCover class="cover" sizes="240px" :src="albumCoverFor(album.name, resultCover(album.firstPath))" />
                             <button
                                 class="overlayBtn playBtn"
                                 :disabled="album.trackCount === 0"
@@ -754,7 +741,7 @@ function scrollToTop() {
                         @click="openPlaylist(pl)"
                     >
                         <div class="coverWrap">
-                            <AnimatedCover class="cover" :src="playlistCoverFor(pl.id, playlistCovers[pl.id])" />
+                            <AnimatedCover class="cover" sizes="240px" :src="playlistCoverFor(pl.id, playlistCovers[pl.id])" />
                             <button
                                 class="overlayBtn playBtn"
                                 :disabled="pl.track_count === 0"

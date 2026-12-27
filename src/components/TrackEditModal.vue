@@ -101,7 +101,7 @@ watch(isOpen, async (open) => {
         original.value = null
         await loadOriginal()
     }
-})
+}, { immediate: true })
 
 async function loadOriginal() {
     if (!currentTrack.value) return

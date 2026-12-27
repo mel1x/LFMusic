@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, shallowRef, computed, watch, onMounted, onUnmounted } from 'vue'
 
 import MoreIcon from '../components/Icons/MoreIcon.vue';
 import PlayIcon from '../components/Icons/PlayIcon.vue';
@@ -99,7 +99,7 @@ function scrollToActiveGenre() {
 }
 
 import { menuAnchorBelow } from '../utils/menu';
-const filteredPaths = ref<string[]>([])
+const filteredPaths = shallowRef<string[]>([])
 let filterReqId = 0
 async function refreshFilteredPaths() {
     const reqId = ++filterReqId
@@ -149,6 +149,7 @@ const {
     containerEl: trackListEl,
     onScroll,
     visibleItems: visiblePaths,
+    startIndex,
     paddingTop: vsPaddingTop,
     paddingBottom: vsPaddingBottom,
     resetScroll,
@@ -171,8 +172,6 @@ const visibleTracks = computed<TrackMetadata[]>(() =>
 watch(selectedGenre, () => {
     resetScroll()
 })
-
-const rankOf = computed(() => new Map(filteredPaths.value.map((p, i) => [p, i + 1])))
 
 watch(visiblePaths, (paths) => {
     if (paths.length) void fetchTracksByPaths(paths)
@@ -399,10 +398,10 @@ function onCoverImgClick() {
         >
             <div class="vsPad" :style="{ height: vsPaddingTop + 'px' }"></div>
             <TrackRow
-                v-for="track in visibleTracks"
+                v-for="(track, index) in visibleTracks"
                 :key="track.file_path"
                 large
-                :rank="rankOf.get(track.file_path)"
+                :rank="startIndex + index + 1"
                 :track="track"
                 :active="currentTrack?.file_path === track.file_path"
                 :activePaused="currentTrack?.file_path === track.file_path && !isPlaying"

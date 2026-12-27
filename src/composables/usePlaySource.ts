@@ -6,6 +6,7 @@ import { usePlaylists } from './usePlaylists'
  * order.
  */
 export function sortByTopOrder<T extends { name: string }>(items: T[], topOrder: string[]): T[] {
+    if (!topOrder.length) return items
     const byName = new Map(items.map(a => [a.name, a]))
     const topSet = new Set(topOrder)
     const top: T[] = []

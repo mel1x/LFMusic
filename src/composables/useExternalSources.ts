@@ -180,12 +180,13 @@ export function useExternalSources() {
   }
 
   /** Artist avatar from external sources (or null). */
-  function avatarFor(artistName: string): string | null {
+  function avatarFor(artistName: string, load = true): string | null {
     if (!artistName) return null;
     if (isAndroidRuntime()) return null;
     if (!settings.value.external_artist_avatars) return null;
     const key = normalizeKey(artistName);
     if (key in avatars) return avatars[key];
+    if (!load) return null;
 
     avatarScheduler.schedule(key, () =>
       invoke<ArtistImageResult>("external_artist_image", { artistName, refresh: false })

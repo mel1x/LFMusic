@@ -1,22 +1,23 @@
 <script setup lang="ts">
-import { defineAsyncComponent, ref, onMounted, onUnmounted, watchEffect } from 'vue';
+import { defineAsyncComponent, ref, watch, onMounted, onUnmounted, watchEffect } from 'vue';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 
 import MainBlock from './components/MainBlock.vue';
 import Player from './components/Player.vue';
 import TitleBar from './components/TitleBar.vue';
-import TrackInfoModal from './components/TrackInfoModal.vue';
-import TrackEditModal from './components/TrackEditModal.vue';
 import AndroidPermissionWarning from './components/AndroidPermissionWarning.vue';
-import AndroidUpdatePrompt from './components/AndroidUpdatePrompt.vue';
 import TracksReadyModal from './components/TracksReadyModal.vue';
 import FullscreenCover from './components/FullscreenCover.vue';
-import OnboardingTour from './components/OnboardingTour.vue';
 import HolidayPattern from './components/HolidayPattern.vue';
 import HolidaySnow from './components/HolidaySnow.vue';
-import HolidayModal from './components/HolidayModal.vue';
-import YearRecap from './components/recap/YearRecap.vue';
+
+const TrackInfoModal = defineAsyncComponent(() => import('./components/TrackInfoModal.vue'));
+const TrackEditModal = defineAsyncComponent(() => import('./components/TrackEditModal.vue'));
+const AndroidUpdatePrompt = defineAsyncComponent(() => import('./components/AndroidUpdatePrompt.vue'));
+const OnboardingTour = defineAsyncComponent(() => import('./components/OnboardingTour.vue'));
+const HolidayModal = defineAsyncComponent(() => import('./components/HolidayModal.vue'));
+const YearRecap = defineAsyncComponent(() => import('./components/recap/YearRecap.vue'));
 
 
 import { useSettings } from './composables/useSettings';
@@ -29,12 +30,17 @@ import { useUiScale } from './composables/useUiScale';
 import { useAccentTheme } from './composables/useAccentTheme';
 import { useTaskbar } from './composables/useTaskbar';
 import { useAndroidShell } from './composables/useAndroidShell';
-import { useHoliday } from './composables/useHoliday';
+import { useHoliday, holidayModalOpen } from './composables/useHoliday';
 import { useUpdater } from './composables/useUpdater';
+import { useTrackInfoModal } from './composables/useTrackInfoModal';
+import { useTrackEditModal } from './composables/useTrackEditModal';
+import { recapOpen } from './composables/useYearRecap';
 import { isAndroidRuntime, isPhoneViewport } from './composables/usePlatform';
-import splashVideoWebm from './assets/splash_screen_dark.webm';
-import splashVideoMp4 from './assets/splash_screen_dark.mp4';
 import { usePlayableUrl } from './utils/mediaUrl';
+import splashVideos from 'virtual:splash-videos';
+
+const splashVideoWebm = splashVideos.webm;
+const splashVideoMp4 = splashVideos.mp4;
 
 const win = getCurrentWindow();
 const DevPanel = import.meta.env.DEV
@@ -52,11 +58,33 @@ useAccentTheme();
 useTaskbar();
 useAndroidShell();
 const { activeHoliday } = useHoliday();
+const { isOpen: trackInfoOpen } = useTrackInfoModal();
+const { isOpen: trackEditOpen } = useTrackEditModal();
+
+const trackInfoMounted = ref(false);
+const trackEditMounted = ref(false);
+const holidayModalMounted = ref(false);
+const recapMounted = ref(false);
+watch(trackInfoOpen, (v) => { if (v) trackInfoMounted.value = true; }, { immediate: true });
+watch(trackEditOpen, (v) => { if (v) trackEditMounted.value = true; }, { immediate: true });
+watch(holidayModalOpen, (v) => { if (v) holidayModalMounted.value = true; }, { immediate: true });
+watch(recapOpen, (v) => { if (v) recapMounted.value = true; }, { immediate: true });
+
+let needsOnboarding = false;
+try {
+  needsOnboarding = localStorage.getItem('lfmusic.onboardingDone.v2') !== '1'
+    && !isAndroidRuntime()
+    && !isPhoneViewport();
+} catch {
+  needsOnboarding = false;
+}
+const showAndroidUpdatePrompt = isAndroidRuntime();
 
 const isReload = sessionStorage.getItem('lfmusic_reloaded') === '1';
 if (isReload) sessionStorage.removeItem('lfmusic_reloaded');
 
-const showSplash = ref(!isReload && !isPhoneViewport());
+const showSplash = ref(!isReload && !isPhoneViewport() && !!(splashVideoWebm || splashVideoMp4));
+const splashVideoEl = ref<HTMLVideoElement | null>(null);
 const splashWebm = usePlayableUrl(() => splashVideoWebm);
 const splashMp4 = usePlayableUrl(() => splashVideoMp4);
 const splashFading = ref(false);
@@ -70,12 +98,25 @@ function armSplashTimer(ms: number) {
   splashTimer = setTimeout(onSplashEnded, ms);
 }
 
+function releaseSplashVideo() {
+  const video = splashVideoEl.value;
+  if (!video) return;
+  try {
+    video.pause();
+    while (video.firstChild) video.removeChild(video.firstChild);
+    video.removeAttribute('src');
+    video.load();
+  } catch {
+  }
+}
+
 function onSplashEnded() {
   if (splashTimer) clearTimeout(splashTimer);
   splashTimer = null;
   if (splashFading.value || !showSplash.value) return;
   splashFading.value = true;
   setTimeout(() => {
+    releaseSplashVideo();
     showSplash.value = false;
   }, 600);
 }
@@ -146,7 +187,7 @@ watchEffect(() => {
 
 <template>
   <div data-tauri-drag-region v-if="showSplash" class="splash-overlay" :class="{ 'splash-fading': splashFading }">
-    <video v-if="splashWebm || splashMp4" data-tauri-drag-region autoplay muted playsinline @playing="onSplashPlaying" @ended="onSplashEnded" @error="onSplashEnded" class="splash-video">
+    <video v-if="splashWebm || splashMp4" ref="splashVideoEl" data-tauri-drag-region autoplay muted playsinline @playing="onSplashPlaying" @ended="onSplashEnded" @error="onSplashEnded" class="splash-video">
       <source v-if="splashWebm" :src="splashWebm" type="video/webm" />
       <source v-if="splashMp4" :src="splashMp4" type="video/mp4" />
     </video>
@@ -155,15 +196,15 @@ watchEffect(() => {
   <TitleBar />
   <MainBlock :key="`main-${language}`" class="mainFrame" />
   <Player :key="`player-${language}`" />
-  <TrackInfoModal :key="`info-${language}`" />
-  <TrackEditModal :key="`edit-${language}`" />
+  <TrackInfoModal v-if="trackInfoMounted" :key="`info-${language}`" />
+  <TrackEditModal v-if="trackEditMounted" :key="`edit-${language}`" />
   <AndroidPermissionWarning />
-  <AndroidUpdatePrompt />
+  <AndroidUpdatePrompt v-if="showAndroidUpdatePrompt" />
   <TracksReadyModal />
   <FullscreenCover />
-  <OnboardingTour />
-  <HolidayModal />
-  <YearRecap />
+  <OnboardingTour v-if="needsOnboarding" />
+  <HolidayModal v-if="holidayModalMounted" />
+  <YearRecap v-if="recapMounted" />
   <HolidaySnow v-if="activeHoliday === 'new_year' && !showSplash" />
   <DevPanel v-if="DevPanel && devModeActive" />
 </template>
@@ -287,7 +328,7 @@ html {
 
   background: var(--dark-bg) !important;
   overflow: hidden;
-  transition: var(--duration-hover) var(--ease-smooth);
+  transition: background-color var(--duration-hover) var(--ease-smooth);
 }
 @supports (padding-top: max(0px, 1px)) {
   html {
@@ -327,7 +368,7 @@ html::selection {
 body {
   background: var(--dark-bg) !important;
   overflow: hidden;
-  transition: var(--duration-hover) var(--ease-smooth);
+  transition: background-color var(--duration-hover) var(--ease-smooth);
 }
 #app {
   isolation: isolate;

@@ -1,11 +1,16 @@
 <script setup lang="ts">
-defineProps<{ src: string }>()
+import { computed } from 'vue'
+import { localCoverSrcSet } from '../utils/coverUrl'
+
+const props = defineProps<{ src: string }>()
 defineOptions({ inheritAttrs: false })
+
+const srcSet = computed(() => localCoverSrcSet(props.src))
 </script>
 
 <template>
     <Transition name="cover-fade" mode="out-in">
-        <img :key="src" :src="src" v-bind="$attrs" draggable="false" />
+        <img :key="src" :src="src" :srcset="srcSet" decoding="async" v-bind="$attrs" draggable="false" />
     </Transition>
 </template>
 

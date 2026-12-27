@@ -115,8 +115,10 @@ fn generate_thumbnail<R: Runtime>(
     sig: &str,
     cache_file: &Path,
 ) -> Option<Vec<u8>> {
-    let source = if size != THUMB_SIZE {
-        thumbnail_bytes(app, file_path, THUMB_SIZE, sig)?
+    let source = if size != THUMB_SIZE
+        && let Some(bytes) = thumb_cache_file(app, file_path, THUMB_SIZE, sig).and_then(|p| fs::read(p).ok())
+    {
+        bytes
     } else if sig.starts_with('e') {
         AudioPlayer::extract_cover_bytes(file_path)?
     } else {

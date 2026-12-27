@@ -73,14 +73,14 @@ impl SpectrumAnalyzer {
                 g.sample_rate = sample_rate;
             }
             g.active = true;
-            for &s in block {
-                let w = g.write;
-                g.ring[w] = s;
-                g.write = (w + 1) % FFT_SIZE;
-                if g.filled < FFT_SIZE {
-                    g.filled += 1;
-                }
-            }
+            // Only the last window can affect the spectrum.
+            let block = &block[block.len().saturating_sub(FFT_SIZE)..];
+            let start = g.write;
+            let tail = block.len().min(FFT_SIZE - start);
+            g.ring[start..start + tail].copy_from_slice(&block[..tail]);
+            g.ring[..block.len() - tail].copy_from_slice(&block[tail..]);
+            g.write = (start + block.len()) % FFT_SIZE;
+            g.filled = (g.filled + block.len()).min(FFT_SIZE);
         }
     }
 
@@ -104,11 +104,10 @@ impl SpectrumAnalyzer {
             if !g.active || g.filled < FFT_SIZE {
                 return vec![0.0; bars];
             }
-            let mut buf = vec![0.0f32; FFT_SIZE];
-            let start = g.write;
-            for (i, slot) in buf.iter_mut().enumerate() {
-                *slot = g.ring[(start + i) % FFT_SIZE];
-            }
+            let mut buf = [0.0; FFT_SIZE];
+            let tail = FFT_SIZE - g.write;
+            buf[..tail].copy_from_slice(&g.ring[g.write..]);
+            buf[tail..].copy_from_slice(&g.ring[..g.write]);
             (buf, g.sample_rate)
         };
 
@@ -138,27 +137,30 @@ fn compute_bars_from_samples(samples: &[f32], sample_rate: u32, bars: usize) -> 
         return vec![0.0; bars];
     }
 
-    let mut buffer: Vec<Complex32> = HANN_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.0 != n {
-            *cache = (n, hann_window(n));
-        }
-        let window = &cache.1;
-        (0..n)
-            .map(|i| Complex32::new(samples[i] * window[i], 0.0))
-            .collect()
-    });
-
-    let fft = fft_plan(n);
     FFT_SCRATCH.with(|scratch| {
-        let mut scratch = scratch.borrow_mut();
-        let need = fft.get_inplace_scratch_len();
-        if scratch.len() < need {
-            scratch.resize(need, Complex32::default());
+        let fft = fft_plan(n);
+        let mut storage = scratch.borrow_mut();
+        let need = n + fft.get_inplace_scratch_len();
+        if storage.len() < need {
+            storage.resize(need, Complex32::default());
         }
-        fft.process_with_scratch(&mut buffer, &mut scratch[..need]);
-    });
+        let (buffer, work) = storage[..need].split_at_mut(n);
+        HANN_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.0 != n {
+                *cache = (n, hann_window(n));
+            }
+            for ((bin, sample), weight) in buffer.iter_mut().zip(samples).zip(&cache.1) {
+                *bin = Complex32::new(sample * weight, 0.0);
+            }
+        });
+        fft.process_with_scratch(buffer, work);
+        spectrum_bands(buffer, sample_rate, bars)
+    })
+}
 
+fn spectrum_bands(buffer: &[Complex32], sample_rate: u32, bars: usize) -> Vec<f32> {
+    let n = buffer.len();
     let half = n / 2;
     let bin_hz = sample_rate as f32 / n as f32;
     let f_max = FREQ_MAX.min(sample_rate as f32 / 2.0);
@@ -194,6 +196,20 @@ mod tests {
                 (2.0 * std::f32::consts::PI * freq * t).sin() * 0.8
             })
             .collect()
+    }
+
+    #[test]
+    fn wrapped_blocks_match_the_last_window() {
+        let analyzer = SpectrumAnalyzer::new();
+        analyzer.set_enabled(true);
+        let samples = sine(732.0, 48_000, FFT_SIZE * 3 + 37);
+        for block in samples.chunks(317) {
+            analyzer.push_mono(block, 48_000);
+        }
+        let expected = compute_bars_from_samples(&samples[samples.len() - FFT_SIZE..], 48_000, 16);
+        assert_eq!(analyzer.compute_bars(16), expected);
+        analyzer.push_mono(&samples, 48_000);
+        assert_eq!(analyzer.compute_bars(16), expected);
     }
 
     #[test]

@@ -26,7 +26,7 @@ async function fetchSpectrum() {
     fetching = true;
     try {
         const bars = await invoke<number[]>('player_get_spectrum', { bars: SPECTRUM_BARS });
-        if (Array.isArray(bars) && bars.length === SPECTRUM_BARS) {
+        if (listeners.size && !document.hidden && Array.isArray(bars) && bars.length === SPECTRUM_BARS) {
             targets = bars;
         }
     } catch {
@@ -74,14 +74,17 @@ function frame(now: number, dt: number): boolean {
 }
 
 function start() {
-    if (!loop.running) {
+    if (!document.hidden && !loop.running) {
         lastFetch = 0;
         loop.start();
     }
 }
 
-function stop() {
-    loop.stop();
+function syncVisibility() {
+    const enabled = listeners.size > 0 && !document.hidden;
+    void invoke('player_set_spectrum_enabled', { enabled }).catch(() => {});
+    if (enabled) start();
+    else loop.stop();
 }
 
 function subscribe(fn: SpectrumListener) {
@@ -95,16 +98,16 @@ function subscribe(fn: SpectrumListener) {
             watch(usePlayer().isPlaying, () => { if (listeners.size > 0) start(); });
         });
     }
-    void invoke('player_set_spectrum_enabled', { enabled: true }).catch(() => {});
-    start();
+    document.addEventListener('visibilitychange', syncVisibility);
+    syncVisibility();
 }
 
 function unsubscribe(fn: SpectrumListener) {
     if (!listeners.delete(fn) || listeners.size > 0) return;
-    stop();
+    document.removeEventListener('visibilitychange', syncVisibility);
+    syncVisibility();
     targets = new Array(SPECTRUM_BARS).fill(0);
     levels.fill(0);
-    void invoke('player_set_spectrum_enabled', { enabled: false }).catch(() => {});
 }
 
 /** Holds the spectrum while `start(listener)` is active; `stop()` releases it. */

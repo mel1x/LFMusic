@@ -9,6 +9,7 @@ import { useI18n } from '../composables/useI18n'
 import type { TrackMetadata } from '../composables/usePlayer'
 import { usePlayer } from '../composables/usePlayer'
 import { usePlaylists } from '../composables/usePlaylists'
+import { localCoverSrcSet } from '../utils/coverUrl'
 import TrackArtists from './TrackArtists.vue'
 import PlayIcon from './Icons/PlayIcon.vue'
 import PauseIcon from './Icons/PauseIcon.vue'
@@ -45,6 +46,9 @@ const { formatTime } = usePlayer()
 const { isFavorite, toggleFavorite, ensureFavoritesLoaded } = usePlaylists()
 void ensureFavoritesLoaded()
 
+// Local cover URLs support cached thumbnails. Keep the original for full-size views.
+const rowCoverSet = computed(() => localCoverSrcSet(props.track.cover_art))
+
 const isFav = computed(() => isFavorite(props.track.file_path))
 
 function onToggleFav() {
@@ -68,8 +72,11 @@ function displayName(track: TrackMetadata): string {
             :aria-label="t(active && !activePaused ? 'player.pause' : 'player.play') + ' ' + displayName(track)"
             @click.stop="emit('coverClick')">
             <img
+                sizes="(max-width: 900px) 56px, 96px"
+                :srcset="rowCoverSet"
                 :src="track.cover_art || defaultTrackCover"
                 alt=""
+                decoding="async"
                 draggable="false"
                 class="trackCoverImg"
             />

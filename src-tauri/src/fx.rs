@@ -222,6 +222,10 @@ impl<S: Source<Item = f32>> Iterator for SpeedSource<S> {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
+        // Fast path at unity speed: stream straight through without frame buffering.
+        if !self.primed && self.frac == 0.0 && self.out_idx >= self.channels && self.shared.speed() == 1.0 {
+            return self.source.next();
+        }
         if self.out_idx >= self.channels {
             if !self.produce_frame() {
                 return None;
@@ -380,7 +384,7 @@ pub struct FxSource<S: Source<Item = f32>> {
     hold_phase: f32,
 
     rng: Rng,
-    wobble: Vec<WobbleLine>,
+    wobble: Option<Vec<WobbleLine>>,
     wobble_phase: f32,
     flutter_phase: f32,
     lp_state: Vec<f32>,
@@ -389,7 +393,9 @@ pub struct FxSource<S: Source<Item = f32>> {
     click: f32,
     hiss_state: f32,
 
-    reverb: Vec<ReverbChannel>,
+    reverb: Option<Vec<ReverbChannel>>,
+    any_enabled: bool,
+    bypass_ch: usize,
 }
 
 impl<S: Source<Item = f32>> FxSource<S> {
@@ -398,7 +404,17 @@ impl<S: Source<Item = f32>> FxSource<S> {
         let sample_rate = source.sample_rate().get();
         let settings = shared.settings();
         let version = shared.version();
+        let any_enabled = settings.crusher.enabled || settings.vinyl.enabled || settings.space.enabled;
         let wobble_len = (sample_rate as f32 * 0.03) as usize + 4;
+        let wobble = settings
+            .vinyl
+            .enabled
+            .then(|| (0..channels).map(|_| WobbleLine::new(wobble_len)).collect());
+        let reverb = settings.space.enabled.then(|| {
+            (0..channels.min(2))
+                .map(|c| ReverbChannel::new(sample_rate, c * STEREO_SPREAD))
+                .collect()
+        });
         Self {
             source,
             shared,
@@ -412,7 +428,7 @@ impl<S: Source<Item = f32>> FxSource<S> {
             hold: vec![0.0; channels],
             hold_phase: 1.0,
             rng: Rng(0x9E37_79B9),
-            wobble: (0..channels).map(|_| WobbleLine::new(wobble_len)).collect(),
+            wobble,
             wobble_phase: 0.0,
             flutter_phase: 0.0,
             lp_state: vec![0.0; channels],
@@ -420,7 +436,9 @@ impl<S: Source<Item = f32>> FxSource<S> {
             hp_prev: vec![0.0; channels],
             click: 0.0,
             hiss_state: 0.0,
-            reverb: (0..channels.min(2)).map(|c| ReverbChannel::new(sample_rate, c * STEREO_SPREAD)).collect(),
+            reverb,
+            any_enabled,
+            bypass_ch: 0,
         }
     }
 
@@ -434,6 +452,9 @@ impl<S: Source<Item = f32>> FxSource<S> {
         if v != self.version {
             self.version = v;
             self.settings = self.shared.settings();
+            self.any_enabled = self.settings.crusher.enabled
+                || self.settings.vinyl.enabled
+                || self.settings.space.enabled;
         }
     }
 
@@ -476,8 +497,14 @@ impl<S: Source<Item = f32>> FxSource<S> {
         self.hiss_state = self.hiss_state * 0.6 + self.rng.next_f32() * 0.4;
         let noise = click + self.hiss_state * 0.006 * crackle;
 
-        for c in 0..self.channels {
-            let x = self.wobble[c].process(self.frame[c], delay);
+        let wobble_len = (self.sample_rate as f32 * 0.03) as usize + 4;
+        let channels = self.channels;
+        let wobble = self
+            .wobble
+            .get_or_insert_with(|| (0..channels).map(|_| WobbleLine::new(wobble_len)).collect());
+
+        for c in 0..channels {
+            let x = wobble[c].process(self.frame[c], delay);
             self.lp_state[c] = x * (1.0 - lp_a) + self.lp_state[c] * lp_a;
             let lp = self.lp_state[c];
             let hp = hp_a * (self.hp_state[c] + lp - self.hp_prev[c]);
@@ -501,7 +528,14 @@ impl<S: Source<Item = f32>> FxSource<S> {
             self.frame[0]
         } * 0.015;
 
-        for (c, ch) in self.reverb.iter_mut().enumerate() {
+        let sr = self.sample_rate;
+        let channels = self.channels;
+        let reverb = self.reverb.get_or_insert_with(|| {
+            (0..channels.min(2))
+                .map(|c| ReverbChannel::new(sr, c * STEREO_SPREAD))
+                .collect()
+        });
+        for (c, ch) in reverb.iter_mut().enumerate() {
             let w = ch.process(input, feedback, damp);
             self.frame[c] = self.frame[c] * dry + w * wet;
         }
@@ -509,8 +543,7 @@ impl<S: Source<Item = f32>> FxSource<S> {
 
     fn process_frame(&mut self) {
         self.maybe_reload();
-        let any = self.settings.crusher.enabled || self.settings.vinyl.enabled || self.settings.space.enabled;
-        if !any {
+        if !self.any_enabled {
             return;
         }
         if self.settings.crusher.enabled {
@@ -532,6 +565,19 @@ impl<S: Source<Item = f32>> Iterator for FxSource<S> {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
+        if !self.any_enabled && self.out_idx >= self.channels {
+            if self.bypass_ch == 0 {
+                self.maybe_reload();
+            }
+            if !self.any_enabled {
+                let s = self.source.next()?;
+                self.bypass_ch += 1;
+                if self.bypass_ch >= self.channels {
+                    self.bypass_ch = 0;
+                }
+                return Some(s);
+            }
+        }
         if self.out_idx >= self.channels {
             for c in 0..self.channels {
                 self.frame[c] = self.source.next()?;

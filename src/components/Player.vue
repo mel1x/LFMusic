@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { defineAsyncComponent, ref, watch } from 'vue';
 import { Toaster } from 'vue-sonner';
 import 'vue-sonner/style.css';
 
@@ -7,7 +8,7 @@ import RepeatIcon from './Icons/RepeatIcon.vue';
 
 import AsideVisualizer from './player/AsideVisualizer.vue';
 import PlaybackControls from './player/PlaybackControls.vue';
-import PlayerFullscreenOverlay from './player/PlayerFullscreenOverlay.vue';
+const PlayerFullscreenOverlay = defineAsyncComponent(() => import('./player/PlayerFullscreenOverlay.vue'));
 
 import { usePlayer } from '../composables/usePlayer';
 import { usePlayerUi } from '../composables/usePlayerUi';
@@ -26,7 +27,9 @@ const {
     togglePlayPause,
 } = usePlayer();
 
-const { discordSourceLabel } = usePlayerUi();
+const { discordSourceLabel, showOverlay } = usePlayerUi();
+const fsMounted = ref(false);
+watch(showOverlay, (v) => { if (v) fsMounted.value = true; }, { immediate: true });
 
 useAndroidMediaSession({
     currentTrack,
@@ -83,7 +86,7 @@ useDiscordRpc({
         <AsideVisualizer />
         <PlaybackControls />
     </div>
-    <PlayerFullscreenOverlay />
+    <PlayerFullscreenOverlay v-if="fsMounted" />
 </template>
 
 <style scoped>

@@ -53,6 +53,9 @@ pub struct PlaylistInfo {
     pub track_count: usize,
     /// First track's path, used by the frontend to pick a cover.
     pub first_file_path: Option<String>,
+    /// Album search needs the artist without loading every first track into the player.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_artist: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -355,6 +358,31 @@ macro_rules! track_select {
     };
 }
 
+/// Runs `f` over `items` using up to 4 scoped threads (no persistent global pool).
+fn scoped_filter_map<T: Sync, R: Send>(
+    items: &[T],
+    f: impl Fn(&T) -> Option<R> + Sync,
+) -> Vec<R> {
+    if items.len() <= 256 {
+        return items.iter().filter_map(f).collect();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 4))
+        .unwrap_or(2);
+    let chunk_size = items.len().div_ceil(workers);
+    let chunks: Vec<Vec<R>> = std::thread::scope(|s| {
+        let handles: Vec<_> = items
+            .chunks(chunk_size)
+            .map(|chunk| s.spawn(|| chunk.iter().filter_map(&f).collect::<Vec<R>>()))
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    });
+    chunks.into_iter().flatten().collect()
+}
+
 impl MusicLibrary {
     fn scan_thread_count() -> usize {
         std::thread::available_parallelism()
@@ -375,7 +403,7 @@ impl MusicLibrary {
              PRAGMA foreign_keys=ON;
              PRAGMA synchronous=NORMAL;
              PRAGMA busy_timeout=5000;
-             PRAGMA cache_size=-8000;
+             PRAGMA cache_size=-2000;
              PRAGMA temp_store=MEMORY;",
         )
         .map_err(|e| format!("Ошибка PRAGMA: {}", e))?;
@@ -469,6 +497,10 @@ impl MusicLibrary {
                  status       TEXT NOT NULL DEFAULT 'none',
                  fetched_secs INTEGER NOT NULL DEFAULT 0,
                  payload      TEXT NOT NULL DEFAULT '[]'
+             );
+             CREATE TABLE IF NOT EXISTS app_meta (
+                 key   TEXT PRIMARY KEY NOT NULL,
+                 value TEXT NOT NULL
              );",
         )
         .map_err(|e| format!("Ошибка создания таблиц: {}", e))?;
@@ -484,6 +516,8 @@ impl MusicLibrary {
 
         statistics::create_tables(&conn)
             .map_err(|e| format!("Ошибка создания таблиц статистики: {}", e))?;
+
+        let _ = conn.execute_batch("PRAGMA shrink_memory;");
 
         Ok(Self {
             conn,
@@ -793,6 +827,7 @@ impl MusicLibrary {
         library.rebuild_artist_playlists(artist_separators)?;
         CENTROID_CACHE_DIRTY.store(true, Ordering::SeqCst);
         mark_track_indexes_dirty();
+        let _ = library.conn.execute_batch("PRAGMA shrink_memory;");
         Ok(())
     }
 
@@ -802,7 +837,7 @@ impl MusicLibrary {
         artist_separators: &[String],
         audio_feature_progress: Option<AudioFeatureProgressEmitter>,
         progress: F,
-    ) -> Result<(), String>
+    ) -> Result<bool, String>
     where
         F: Fn(usize, usize) + Send + Sync,
     {
@@ -842,14 +877,16 @@ impl MusicLibrary {
             scanned_count += library.write_scanned(folder, batch, false, None)?;
         }
         let deleted_count = library.delete_missing_tracks()?;
-        library.rebuild_album_playlists()?;
-        library.rebuild_artist_playlists(artist_separators)?;
-        if scanned_count > 0 || deleted_count > 0 {
+        let changed = scanned_count > 0 || deleted_count > 0;
+        if changed {
+            library.rebuild_album_playlists()?;
+            library.rebuild_artist_playlists(artist_separators)?;
             let _ = library.restart_pending_audio_feature_analysis(audio_feature_progress);
+            CENTROID_CACHE_DIRTY.store(true, Ordering::SeqCst);
+            mark_track_indexes_dirty();
         }
-        CENTROID_CACHE_DIRTY.store(true, Ordering::SeqCst);
-        mark_track_indexes_dirty();
-        Ok(())
+        let _ = library.conn.execute_batch("PRAGMA shrink_memory;");
+        Ok(changed)
     }
 
     fn folder_paths(&self) -> Result<Vec<String>, String> {
@@ -1075,11 +1112,9 @@ impl MusicLibrary {
             .filter(|folder| Path::new(folder).is_dir())
             .collect();
 
-        let dead: Vec<String> = all_paths
-            .into_par_iter()
-            .filter(|(p, folder)| available_roots.contains(folder) && !PathBuf::from(p).exists())
-            .map(|(p, _)| p)
-            .collect();
+        let dead: Vec<String> = scoped_filter_map(&all_paths, |(p, folder)| {
+            (available_roots.contains(folder) && !Path::new(p).exists()).then(|| p.clone())
+        });
 
         let count = dead.len();
         if !dead.is_empty() {
@@ -1580,20 +1615,18 @@ impl MusicLibrary {
             return Ok(Vec::new());
         }
 
-        let to_scan: Vec<(String, u64)> = files
-            .par_iter()
-            .filter_map(|file_path| {
-                let path_str = file_path.to_string_lossy().to_string();
-                let mtime = Self::get_mtime(file_path);
+        let to_scan: Vec<(String, u64)> = scoped_filter_map(files, |file_path| {
+            let path_str = file_path.to_string_lossy().to_string();
+            let mtime = Self::get_mtime(file_path);
 
-                if let Some(&cached) = cached_mtimes.get(&path_str)
-                    && cached == mtime {
-                        return None;
-                    }
+            if let Some(&cached) = cached_mtimes.get(&path_str)
+                && cached == mtime
+            {
+                return None;
+            }
 
-                Some((path_str, mtime))
-            })
-            .collect();
+            Some((path_str, mtime))
+        });
 
         let cached_count = total - to_scan.len();
         if cached_count > 0 {
@@ -1711,14 +1744,17 @@ impl MusicLibrary {
 
     pub fn get_playlists(&self) -> Vec<PlaylistInfo> {
         let mut stmt = match self.conn.prepare(
-            "SELECT p.id, p.name, p.kind, COUNT(pt.file_path) as cnt,
-                    (SELECT pt2.file_path FROM playlist_tracks pt2
-                     WHERE pt2.playlist_id = p.id
-                     ORDER BY pt2.sort_order ASC, pt2.rowid ASC LIMIT 1) as first_path, y.year
+            "SELECT p.id, p.name, p.kind,
+                    (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = p.id),
+                    first.file_path, y.year, COALESCE(o.artist, t.artist)
              FROM playlists p
              LEFT JOIN year_playlists y ON y.playlist_id = p.id
-             LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
-             GROUP BY p.id
+             LEFT JOIN playlist_tracks first ON first.rowid = (
+                 SELECT pt.rowid FROM playlist_tracks pt WHERE pt.playlist_id = p.id
+                 ORDER BY pt.sort_order, pt.rowid LIMIT 1
+             )
+             LEFT JOIN tracks t ON p.kind = 'album' AND t.file_path = first.file_path
+             LEFT JOIN track_overrides o ON o.file_path = t.file_path
              ORDER BY p.kind, LOWER(p.name)",
         ) {
             Ok(s) => s,
@@ -1740,6 +1776,7 @@ impl MusicLibrary {
                 track_count: row.get::<_, i64>(3)? as usize,
                 first_file_path: row.get::<_, Option<String>>(4)?,
                 recap_year: row.get(5)?,
+                first_artist: row.get(6)?,
             })
         }) {
             Ok(r) => r,
@@ -1813,6 +1850,7 @@ impl MusicLibrary {
             recap_year: None,
             track_count: 0,
             first_file_path: None,
+            first_artist: None,
         })
     }
 
@@ -2390,6 +2428,42 @@ impl MusicLibrary {
         Ok(changes)
     }
 
+    /// Rebuilds artist playlists on startup only if separators changed or none exist yet.
+    pub fn ensure_artist_playlists(&mut self, separators: &[String]) -> Result<(), String> {
+        let key = serde_json::to_string(separators).unwrap_or_default();
+        let saved: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value FROM app_meta WHERE key = 'artist_separators'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        if saved.as_deref() == Some(key.as_str()) {
+            let has_artists: bool = self
+                .conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM playlists WHERE kind = 'artist')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(false);
+            if has_artists {
+                return Ok(());
+            }
+            let has_tracks: bool = self
+                .conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM tracks)", [], |r| r.get(0))
+                .unwrap_or(true);
+            if !has_tracks {
+                return Ok(());
+            }
+        }
+        self.rebuild_artist_playlists(separators)
+    }
+
     /// Splits each track's artist by `separators`; one playlist (kind='artist') per name.
     pub fn rebuild_artist_playlists(&mut self, separators: &[String]) -> Result<(), String> {
         let actual_artists: HashMap<String, (HashMap<String, usize>, HashSet<String>)> = {
@@ -2522,6 +2596,12 @@ impl MusicLibrary {
             }
         }
 
+        let seps_json = serde_json::to_string(separators).unwrap_or_default();
+        let _ = tx.execute(
+            "INSERT INTO app_meta (key, value) VALUES ('artist_separators', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![seps_json],
+        );
         tx.commit().map_err(|e| format!("Ошибка коммита: {}", e))?;
         Ok(())
     }
@@ -4729,6 +4809,26 @@ mod tests {
         assert!(library.rename_playlist(fav_id, "Hacked".to_string()).is_err());
         assert!(library.delete_playlist(fav_id).is_err());
 
+        drop(library);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn album_summary_matches_first_track_with_override() {
+        let dir = temp_library_dir("album_summary");
+        let mut library = MusicLibrary::new(dir.clone()).unwrap();
+        for path in ["b", "a"] {
+            insert_track_row(&library, path, Some(path), Some("Artist"), Some("Album"), None, 1);
+        }
+        library.rebuild_album_playlists().unwrap();
+        let album = library.get_albums().remove(0);
+        let first = library.get_playlist_tracks(album.id).remove(0);
+        assert_eq!(album.track_count, 2);
+        assert_eq!(album.first_file_path.as_ref(), Some(&first.file_path));
+        assert_eq!(album.first_artist, first.artist);
+        library.conn.execute("INSERT INTO track_overrides (file_path, artist) VALUES (?1, 'Edited')",
+            [&first.file_path]).unwrap();
+        assert_eq!(library.get_albums()[0].first_artist.as_deref(), Some("Edited"));
         drop(library);
         let _ = fs::remove_dir_all(dir);
     }

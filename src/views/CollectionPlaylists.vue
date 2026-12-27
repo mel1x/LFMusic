@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { goBackOrHome } from '../router';
 import PlusIcon from '../components/Icons/PlusIcon.vue';
@@ -22,14 +22,14 @@ import FavoritesCover from '../components/FavoritesCover.vue';
 import MobileScrollHeader from '../components/MobileScrollHeader.vue';
 import LoadingSpinner from '../components/LoadingSpinner.vue';
 import { useCustomCovers } from '../composables/useCustomCovers';
+import { useGridCovers } from '../composables/useGridCovers';
 import { useCoverGate } from '../composables/useCoverGate';
 
 const router = useRouter();
 const { userPlaylists, favoritesPlaylist, loadPlaylists, createPlaylist, nextPlaylistName, deletePlaylist, movePlaylistToTop } = usePlaylists();
 const {
-    catalogCount,
     getTrackByPath,
-    loadCoversForTracks,
+    peekTrackByPath,
     isPlaying,
     activePlaylistSource,
 } = usePlayer();
@@ -39,7 +39,7 @@ const { getCustomCover } = useCustomCovers();
 
 function coverFor(path: string | null): string | null {
     if (!path) return null;
-    return getTrackByPath(path)?.cover_art ?? null;
+    return peekTrackByPath(path)?.cover_art ?? null;
 }
 
 function playlistCoverFor(pl: PlaylistInfo): string {
@@ -108,116 +108,7 @@ const { ready: coversReady } = useCoverGate(() =>
 );
 
 const gridEl = ref<HTMLElement | null>(null);
-let coverObs: IntersectionObserver | null = null;
-let resizeObs: ResizeObserver | null = null;
-let scrollRoot: HTMLElement | null = null;
-let lastBottomMargin = 600;
-const elPath = new WeakMap<HTMLElement, string>();
-const observedEls = new Set<HTMLElement>();
-
-function findScrollAncestor(el: HTMLElement): HTMLElement | null {
-    let node: HTMLElement | null = el.parentElement;
-    while (node) {
-        const oy = getComputedStyle(node).overflowY;
-        if (oy === 'auto' || oy === 'scroll') return node;
-        node = node.parentElement;
-    }
-    return null;
-}
-
-function onIntersect(entries: IntersectionObserverEntry[]) {
-    const pending: TrackMetadata[] = [];
-    for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        const path = elPath.get(entry.target as HTMLElement);
-        if (!path) continue;
-        const t = getTrackByPath(path);
-        if (t && !t.cover_art) pending.push(t);
-    }
-    if (pending.length) loadCoversForTracks(pending);
-}
-
-function buildObserver() {
-    if (coverObs) coverObs.disconnect();
-    coverObs = new IntersectionObserver(onIntersect, {
-        root: scrollRoot,
-        rootMargin: `0px 0px ${lastBottomMargin}px 0px`,
-    });
-    for (const el of observedEls) coverObs.observe(el);
-}
-
-function ensureObserver() {
-    if (!coverObs) buildObserver();
-}
-
-// Runs as a v-for function ref during render, before onMounted: create the observer lazily.
-function bindCard(el: any, pl: PlaylistInfo) {
-    if (!el) return;
-    if (!pl.first_file_path) return;
-    ensureObserver();
-    const prev = elPath.get(el);
-    if (prev === pl.first_file_path) return;
-    if (prev) {
-        coverObs!.unobserve(el);
-        observedEls.delete(el);
-    }
-    elPath.set(el, pl.first_file_path);
-    coverObs!.observe(el);
-    observedEls.add(el);
-}
-
-function measureRowHeight(): number {
-    if (!gridEl.value) return 0;
-    const card = gridEl.value.querySelector<HTMLElement>('.playlistItem');
-    if (!card) return 0;
-    const cardH = card.getBoundingClientRect().height;
-    if (cardH <= 0) return 0;
-    const rowGap = parseFloat(getComputedStyle(gridEl.value).rowGap || '0') || 0;
-    return cardH + rowGap;
-}
-
-function refreshMargin() {
-    const rowH = measureRowHeight();
-    if (rowH <= 0) return;
-    const bottom = Math.max(1, Math.round(rowH * 2));
-    if (bottom === lastBottomMargin && coverObs) return;
-    lastBottomMargin = bottom;
-    buildObserver();
-}
-
-onMounted(() => {
-    if (gridEl.value) {
-        scrollRoot = findScrollAncestor(gridEl.value);
-    }
-    buildObserver();
-    requestAnimationFrame(refreshMargin);
-    if (gridEl.value) {
-        resizeObs = new ResizeObserver(() => refreshMargin());
-        resizeObs.observe(gridEl.value);
-    }
-});
-
-onUnmounted(() => {
-    coverObs?.disconnect();
-    coverObs = null;
-    resizeObs?.disconnect();
-    resizeObs = null;
-    scrollRoot = null;
-    observedEls.clear();
-});
-
-watch(catalogCount, () => {
-    if (!gridEl.value) return;
-    ensureObserver();
-    refreshMargin();
-    const cards = gridEl.value.querySelectorAll<HTMLElement>('.playlistItem');
-    for (const el of cards) {
-        if (!elPath.has(el)) continue;
-        coverObs!.unobserve(el);
-        coverObs!.observe(el);
-        observedEls.add(el);
-    }
-});
+const { vGridCover } = useGridCovers(gridEl);
 
 const createModalOpen = ref(false);
 
@@ -364,7 +255,7 @@ function scrollToTop() {
             <TransitionGroup name="playlist">
                 <div
                     v-for="pl in gridPlaylists"
-                    :ref="(el: any) => bindCard(el, pl)"
+                    v-grid-cover="pl.first_file_path"
                     :key="pl.id"
                     class="playlistItem"
                     @click="openPlaylist(pl)"
@@ -375,7 +266,7 @@ function scrollToTop() {
                         @contextmenu="openPlaylistMenuFromCover($event, pl)"
                     >
                         <FavoritesCover v-if="isFavoritesPl(pl)" class="cover" />
-                        <AnimatedCover v-else class="cover" :src="playlistCoverFor(pl)" />
+                        <AnimatedCover v-else class="cover" sizes="240px" :src="playlistCoverFor(pl)" />
                         <button
                             class="overlayBtn pinBtn"
                             :class="{ active: isPinned(pl.id) }"

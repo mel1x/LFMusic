@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted } from 'vue';
+import { ref, computed, watch, onUnmounted, defineAsyncComponent } from 'vue';
 import trackCover from '../../assets/trackCover.webp';
 import { toast } from 'vue-sonner';
 
 import MoreIcon from '../Icons/MoreIcon.vue';
 import TrackContextMenu from '../TrackContextMenu.vue';
-import SoundMenu from './SoundMenu.vue';
+const SoundMenu = defineAsyncComponent(() => import('./SoundMenu.vue'));
 import TrackArtists from '../TrackArtists.vue';
 import ShuffleIcon from '../Icons/ShuffleIcon.vue';
 import PrevIcon from '../Icons/PrevIcon.vue';
@@ -26,7 +26,8 @@ import { usePlayer, type TrackMetadata } from '../../composables/usePlayer';
 import { usePlayerUi } from '../../composables/usePlayerUi';
 import { useLyrics } from '../../composables/useLyrics';
 import { accentPreview, hexToHSL } from '../../composables/useAccentTheme';
-import { vLiveWidth, vLiveValue } from '../../directives/live';
+import { vLiveScaleX, vLiveValue } from '../../directives/live';
+import { localCoverSrcSet } from '../../utils/coverUrl';
 import { currentUiScale } from '../../composables/useUiScale';
 import { useSoundFx } from '../../composables/useSoundFx';
 import { useSleepTimer } from '../../composables/useSleepTimer';
@@ -174,9 +175,16 @@ const liveSliderValue = () => progressSliderValue.value;
 const liveFillPercent = () => progressFillPercent.value;
 
 const mobilePlayerQuery = '(max-width: 768px), (pointer: coarse) and (max-width: 900px), (hover: none) and (max-width: 900px)';
+const mobileMedia = typeof window !== 'undefined' ? window.matchMedia(mobilePlayerQuery) : null;
+const isMobileLayout = ref(mobileMedia?.matches ?? false);
+function onMobileMediaChange() {
+    isMobileLayout.value = mobileMedia?.matches ?? false;
+}
+mobileMedia?.addEventListener('change', onMobileMediaChange);
+onUnmounted(() => mobileMedia?.removeEventListener('change', onMobileMediaChange));
 
 function isMobilePlayerLayout() {
-    return typeof window !== 'undefined' && window.matchMedia(mobilePlayerQuery).matches;
+    return isMobileLayout.value;
 }
 
 const playerControlsEl = ref<HTMLElement | null>(null);
@@ -207,6 +215,7 @@ const PEEK_GAP = 6;
 const BAR_INSET = 28;
 
 function peekTrack(offset: 1 | -1): TrackMetadata | null {
+    if (!isMobileLayout.value) return null;
     const order = playbackOrder.value;
     const idx = currentTrackIndex.value;
     if (!currentTrack.value || order.length < 2 || idx < 0) return null;
@@ -215,6 +224,7 @@ function peekTrack(offset: 1 | -1): TrackMetadata | null {
 }
 const prevPeek = computed(() => peekTrack(-1));
 const nextPeek = computed(() => peekTrack(1));
+const currentCoverSet = computed(() => localCoverSrcSet(currentCoverArt.value));
 
 /** Card background from the track's own accent color, so each card keeps its color while sliding. */
 function cardBackground(track: TrackMetadata | null): string {
@@ -372,8 +382,8 @@ function onMoveToTop(track: TrackMetadata) {
         />
         <div ref="playerControlsEl" class="playerControls" :class="{ seeking: isSeeking }" :style="{ '--mobile-card-bg': currentCardBg }">
             <div class="progress-bar-bg"></div>
-            <div class="progress-bar-fill" v-live-width="liveFillPercent"></div>
-            <div class="progress-bg" v-live-width="liveFillPercent"></div>
+            <div class="progress-bar-fill" v-live-scale-x="liveFillPercent"></div>
+            <div class="progress-bg" v-live-scale-x="liveFillPercent"></div>
         </div>
         <div class="botPart" @click="onPlayerSurfaceClick">
             <div class="trackInfo">
@@ -381,8 +391,11 @@ function onMoveToTop(track: TrackMetadata) {
                     <button class="fullscreenBtn" :aria-label="t('player.fullscreen')" @click.stop="openFullscreen"><FullscreenIcon /></button>
                     <img
                         v-if="currentCoverArt"
+                        sizes="96px"
+                        :srcset="currentCoverSet"
                         :src="currentCoverArt"
                         alt="cover"
+                        decoding="async"
                         class="trackCover"
                         draggable="false"
                     />
@@ -599,7 +612,9 @@ function onMoveToTop(track: TrackMetadata) {
     top: 0;
     left: 0;
     height: 4px;
-    width: 0px;
+    width: 100%;
+    transform-origin: 0 50%;
+    transform: scaleX(0);
     background-color: hsl(var(--player-accent-h), min(var(--player-accent-s), 78%), 78%);
     opacity: .8;
     transition: opacity 0.3s var(--ease-smooth);
@@ -609,7 +624,9 @@ function onMoveToTop(track: TrackMetadata) {
     top: 0;
     left: 0;
     height: 104px;
-    width: 0%;
+    width: 100%;
+    transform-origin: 0 50%;
+    transform: scaleX(0);
     z-index: 2;
     background-color: hsla(0, 0%, 100%, 0.07);
 }

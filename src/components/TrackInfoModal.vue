@@ -53,7 +53,7 @@ function onTrackStatisticsUpdated(event: Event) {
 watch(isOpen, (open) => {
     if (open && !albums.value.length) loadPlaylists()
     if (open) void refreshListenCount()
-})
+}, { immediate: true })
 
 watch(() => currentTrack.value?.file_path, () => {
     if (isOpen.value) void refreshListenCount()

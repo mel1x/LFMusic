@@ -1,4 +1,4 @@
-import { ref, computed, watch, effectScope } from "vue";
+import { ref, shallowRef, computed, watch, effectScope } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import type { TrackMetadata } from "./usePlayer";
 import { useAlbumTrackOrder } from "./useAlbumTrackOrder";
@@ -12,13 +12,14 @@ export interface PlaylistInfo {
   recap_year?: number;
   track_count: number;
   first_file_path: string | null;
+  first_artist?: string;
 }
 
 export function isEditablePlaylist(pl: PlaylistInfo | undefined): boolean {
   return pl?.kind === "User" && pl.recap_year == null;
 }
 
-const playlists = ref<PlaylistInfo[]>([]);
+const playlists = shallowRef<PlaylistInfo[]>([]);
 const loading = ref(false);
 const favoritePaths = ref<Set<string>>(new Set());
 let favoritesLoadedOnce = false;
@@ -146,10 +147,14 @@ function createPlaylists() {
     }
   }
 
+  // All rows mounted in the first viewport share the same initial read.
+  let initialFavorites: Promise<void> | undefined;
   async function ensureFavoritesLoaded() {
+    if (initialFavorites) return initialFavorites;
     if (favoritesLoadedOnce) return;
-    if (!playlists.value.length) await loadPlaylists();
-    else await loadFavorites();
+    initialFavorites = (playlists.value.length ? loadFavorites() : loadPlaylists())
+      .finally(() => { initialFavorites = undefined; });
+    return initialFavorites;
   }
 
   function isFavorite(filePath: string): boolean {
@@ -183,7 +188,7 @@ function createPlaylists() {
   async function createPlaylist(name: string): Promise<PlaylistInfo | null> {
     try {
       const playlist = await invoke<PlaylistInfo>("playlist_create", { name });
-      playlists.value.push(playlist);
+      playlists.value = [...playlists.value, playlist];
       return playlist;
     } catch (e) {
       console.error("Ошибка создания плейлиста:", e);
@@ -194,8 +199,7 @@ function createPlaylists() {
   async function renamePlaylist(playlistId: number, name: string) {
     try {
       await invoke("playlist_rename", { playlistId, name });
-      const idx = playlists.value.findIndex((p) => p.id === playlistId);
-      if (idx !== -1) playlists.value[idx].name = name;
+      playlists.value = playlists.value.map((p) => (p.id === playlistId ? { ...p, name } : p));
     } catch (e) {
       console.error("Ошибка переименования плейлиста:", e);
     }
@@ -216,8 +220,11 @@ function createPlaylists() {
   async function addTrackToPlaylist(playlistId: number, filePath: string, prepend = false): Promise<boolean> {
     try {
       const added = await invoke<boolean>("playlist_add_track", { playlistId, filePath, prepend });
-      const idx = playlists.value.findIndex((p) => p.id === playlistId);
-      if (added && idx !== -1) playlists.value[idx].track_count++;
+      if (added) {
+        playlists.value = playlists.value.map((p) =>
+          p.id === playlistId ? { ...p, track_count: p.track_count + 1 } : p,
+        );
+      }
       return true;
     } catch (e) {
       console.error("Ошибка добавления трека:", e);
@@ -229,8 +236,11 @@ function createPlaylists() {
   async function removeTrackFromPlaylist(playlistId: number, filePath: string): Promise<boolean> {
     try {
       const removed = await invoke<boolean>("playlist_remove_track", { playlistId, filePath });
-      const idx = playlists.value.findIndex((p) => p.id === playlistId);
-      if (removed && idx !== -1) playlists.value[idx].track_count--;
+      if (removed) {
+        playlists.value = playlists.value.map((p) =>
+          p.id === playlistId ? { ...p, track_count: p.track_count - 1 } : p,
+        );
+      }
       return true;
     } catch (e) {
       console.error("Ошибка удаления трека:", e);

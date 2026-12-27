@@ -68,6 +68,7 @@ export function useVirtualScroll<T>(
         containerHeight,
         onScroll,
         visibleItems,
+        startIndex: computed(() => range.value.start),
         paddingTop,
         paddingBottom,
         resetScroll,

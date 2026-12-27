@@ -145,6 +145,7 @@ watch(resolvedPins, () => requestPinCovers());
               v-else
               class="pinCover"
               :class="{ artist: p.kind === 'artist' }"
+              sizes="64px"
               :src="pinCover(p)"
               alt=""
             />

@@ -214,7 +214,15 @@ function compile(type: number, src: string): WebGLShader | null {
 onMounted(() => {
     const canvas = canvasEl.value
     if (!canvas) return
-    gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false })
+    gl = canvas.getContext('webgl2', {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: false,
+        powerPreference: 'low-power',
+    })
     if (!gl) return
 
     const vs = compile(gl.VERTEX_SHADER, VERT)

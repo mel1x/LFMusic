@@ -35,7 +35,7 @@ import { useLyrics } from '../../composables/useLyrics';
 import { createRipple } from '../../composables/useRipple';
 import { isPhoneViewport } from '../../composables/usePlatform';
 import { useI18n } from '../../composables/useI18n';
-import { vLiveWidth, vLiveValue } from '../../directives/live';
+import { vLiveShiftX, vLiveValue } from '../../directives/live';
 
 const win = getCurrentWindow();
 const { t } = useI18n();
@@ -403,7 +403,7 @@ function openQfCoverMenu(e: MouseEvent) {
                                     :disabled="!currentTrack"
                                 />
                                 <div class="fs-progress-track">
-                                    <div class="fs-progress-fill" v-live-width="liveFillPercent"></div>
+                                    <div class="fs-progress-fill" v-live-shift-x="liveFillPercent"></div>
                                 </div>
                             </div>
                             <div class="fs-times">
@@ -444,7 +444,7 @@ function openQfCoverMenu(e: MouseEvent) {
                                         :disabled="!currentTrack"
                                     />
                                     <div class="fs-progress-track">
-                                        <div class="fs-progress-fill" v-live-width="liveFillPercent"></div>
+                                        <div class="fs-progress-fill" v-live-shift-x="liveFillPercent"></div>
                                     </div>
                                 </div>
                                 <div class="fs-times">
@@ -869,7 +869,8 @@ function openQfCoverMenu(e: MouseEvent) {
 }
 .fs-progress-fill {
     height: 100%;
-    width: 0%;
+    width: 100%;
+    transform: translate3d(-100%, 0, 0);
     border-radius: 2px;
     background-color: hsla(0, 0%, 100%, 0.7);
     transition: background-color 0.25s var(--ease-smooth);

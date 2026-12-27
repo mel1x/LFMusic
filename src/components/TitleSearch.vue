@@ -12,6 +12,7 @@ import TrackContextMenu from './TrackContextMenu.vue';
 import defaultTrackCover from '../assets/trackCover.webp';
 import defaultPlaylistCover from '../assets/playlistCover.webp';
 
+import { useGridCovers } from '../composables/useGridCovers';
 import { usePlayer, type TrackMetadata } from '../composables/usePlayer';
 import { usePlaySource } from '../composables/usePlaySource';
 import { usePlaylists, type PlaylistInfo } from '../composables/usePlaylists';
@@ -21,6 +22,7 @@ import { useSettings } from '../composables/useSettings';
 import { useI18n } from '../composables/useI18n';
 import { isPhoneViewport } from '../composables/usePlatform';
 import { searchRanked } from '../composables/useSearch';
+import { localCoverSrcSet } from '../utils/coverUrl';
 import { tracksCountText, joinArtists } from '../utils/format';
 
 type Filter = 'all' | 'tracks' | 'artists' | 'albums' | 'playlists';
@@ -36,7 +38,7 @@ const {
     togglePlayPause,
     setPlaylistSource,
     loadCoversForTracks,
-    getTrackByPath,
+    peekTrackByPath,
     cacheTracks,
 } = usePlayer();
 const { playSource } = usePlaySource();
@@ -171,7 +173,7 @@ watch(query, async (q) => {
         const res = await invoke<TrackMetadata[]>('library_search', { query: q });
         if (id !== reqId) return;
         cacheTracks(res);
-        trackResults.value = res.map(tr => getTrackByPath(tr.file_path) ?? tr);
+        trackResults.value = res.map(tr => peekTrackByPath(tr.file_path) ?? tr);
     } catch {
         if (id === reqId) trackResults.value = [];
     } finally {
@@ -189,7 +191,7 @@ interface CollectionResult {
 }
 
 function firstTrack(path: string | null) {
-    return path ? getTrackByPath(path) : undefined;
+    return path ? peekTrackByPath(path) : undefined;
 }
 
 const artistResults = computed<CollectionResult[]>(() => {
@@ -204,7 +206,7 @@ const artistResults = computed<CollectionResult[]>(() => {
 const albumResults = computed<CollectionResult[]>(() => {
     if (!query.value) return [];
     const list = albums.value.map(pl => {
-        const artist = firstTrack(pl.first_file_path)?.artist;
+        const artist = firstTrack(pl.first_file_path)?.artist ?? pl.first_artist;
         return {
             kind: 'album' as const, id: pl.id, name: pl.name,
             sub: artist ? joinArtists(artist, settings.value.artist_separators) : t('globalSearch.album'),
@@ -270,14 +272,8 @@ const filters = computed(() => {
     return [{ id: 'all' as Filter, n: 1 }, ...all.filter(f => f.n > 0)];
 });
 
-watch([shownTracks, shownArtists, shownAlbums, shownPlaylists], () => {
-    const pending: TrackMetadata[] = shownTracks.value.filter(tr => !tr.cover_art);
-    for (const c of [...shownArtists.value, ...shownAlbums.value, ...shownPlaylists.value]) {
-        const tr = firstTrack(c.firstPath);
-        if (tr && !tr.cover_art) pending.push(tr);
-    }
-    if (pending.length) loadCoversForTracks(pending);
-});
+const { vGridCover } = useGridCovers();
+watch(shownTracks, tracks => loadCoversForTracks(tracks));
 
 function coverOf(c: CollectionResult): string {
     const tr = firstTrack(c.firstPath);
@@ -351,12 +347,10 @@ const items = computed<Item[]>(() => [
 ]);
 const activeIndex = ref(-1);
 
-function indexOfTrack(tr: TrackMetadata) {
-    return items.value.findIndex(it => it.type === 'track' && it.track.file_path === tr.file_path);
-}
-function indexOfCollection(c: CollectionResult) {
-    return items.value.findIndex(it => it.type === 'collection' && it.c.kind === c.kind && it.c.id === c.id);
-}
+const activeResult = computed(() => {
+    const item = items.value[activeIndex.value];
+    return item?.type === 'track' ? item.track : item?.c;
+});
 
 function activate(it: Item) {
     if (it.type === 'track') playFromResults(it.track);
@@ -464,12 +458,12 @@ function scrollActiveIntoView() {
                                         v-for="tr in shownTracks"
                                         :key="tr.file_path"
                                         class="gsRow"
-                                        :class="{ active: activeIndex === indexOfTrack(tr), current: isCurrent(tr) }"
+                                        :class="{ active: activeResult === tr, current: isCurrent(tr) }"
                                         @click="playFromResults(tr)"
                                         @contextmenu.prevent="openTrackMenu($event, tr)"
                                     >
                                         <span class="gsCover">
-                                            <img :src="tr.cover_art || defaultTrackCover" alt="" draggable="false" />
+                                            <img sizes="64px" :srcset="localCoverSrcSet(tr.cover_art)" :src="tr.cover_art || defaultTrackCover" alt="" decoding="async" draggable="false" />
                                             <span class="gsCoverPlay">
                                                 <PauseIcon v-if="isCurrent(tr) && isPlaying" width="16" height="16" />
                                                 <PlayIcon v-else width="16" height="16" />
@@ -491,13 +485,14 @@ function scrollActiveIntoView() {
                                     <div v-if="filter === 'all'" class="gsSection">{{ group.label }}</div>
                                     <div
                                         v-for="c in group.list"
+                                        v-grid-cover="c.firstPath"
                                         :key="c.kind + c.id"
                                         class="gsRow"
-                                        :class="{ active: activeIndex === indexOfCollection(c) }"
+                                        :class="{ active: activeResult === c }"
                                         @click="openCollection(c)"
                                     >
                                         <span class="gsCover" :class="{ round: c.kind === 'artist' }">
-                                            <AnimatedCover :src="coverOf(c)" />
+                                            <AnimatedCover sizes="64px" :src="coverOf(c)" />
                                             <span v-if="c.kind !== 'artist' && c.count > 0" class="gsCoverPlay" @click="playCollection($event, c)">
                                                 <PauseIcon v-if="isSourcePlaying(c)" width="16" height="16" />
                                                 <PlayIcon v-else width="16" height="16" />

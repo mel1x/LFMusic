@@ -388,6 +388,7 @@ pub struct EnhanceSource<S: Source<Item = f32>> {
     out_pos: usize,
     out_len: usize,
     frames_since_check: u32,
+    bypass_ch: usize,
 }
 
 impl<S: Source<Item = f32>> EnhanceSource<S> {
@@ -431,6 +432,7 @@ impl<S: Source<Item = f32>> EnhanceSource<S> {
             out_pos: 0,
             out_len: 0,
             frames_since_check: 0,
+            bypass_ch: 0,
             shared,
         };
         s.rebuild_tone();
@@ -581,6 +583,23 @@ impl<S: Source<Item = f32>> Iterator for EnhanceSource<S> {
         }
         if self.channels == 0 || self.channels > MAX_CHANNELS {
             return self.source.next();
+        }
+        if !self.enabled && self.mix == 0.0 {
+            if self.bypass_ch == 0 {
+                self.frames_since_check += 1;
+                if self.frames_since_check >= 1024 {
+                    self.frames_since_check = 0;
+                    self.refresh();
+                }
+            }
+            if !self.enabled {
+                let s = self.source.next()?;
+                self.bypass_ch += 1;
+                if self.bypass_ch >= self.channels {
+                    self.bypass_ch = 0;
+                }
+                return Some(s);
+            }
         }
 
         let mut n = 0;

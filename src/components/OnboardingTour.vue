@@ -5,14 +5,9 @@ import { useI18n } from '../composables/useI18n';
 import { usePlayer } from '../composables/usePlayer';
 import { isAndroidRuntime, isPhoneViewport } from '../composables/usePlatform';
 import { usePlayableUrl } from '../utils/mediaUrl';
+import videos from 'virtual:onboarding-videos';
 
 const STORAGE_KEY = 'lfmusic.onboardingDone.v2';
-
-const videos = import.meta.glob('../assets/onboarding/*.{webm,mp4}', {
-    eager: true,
-    query: '?url',
-    import: 'default',
-}) as Record<string, string>;
 
 const STEPS = [
     { id: 'library', color: '#ff4f8b' },
@@ -42,8 +37,8 @@ const step = computed(() => STEPS[index.value]);
 const isLast = computed(() => index.value === STEPS.length - 1);
 
 function src(id: string, ext: 'webm' | 'mp4'): string | undefined {
-    return videos[`../assets/onboarding/${id}_${language.value}.${ext}`]
-        ?? videos[`../assets/onboarding/${id}_ru.${ext}`];
+    return videos[`/src/assets/onboarding/${id}_${language.value}.${ext}`]
+        ?? videos[`/src/assets/onboarding/${id}_ru.${ext}`];
 }
 
 const webmUrl = usePlayableUrl(() => src(step.value.id, 'webm'));

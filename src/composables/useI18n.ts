@@ -8,9 +8,15 @@ type LocaleTree = Record<string, unknown>
 
 const locales: Record<Language, LocaleTree> = { ru, en }
 const sourceMap = (en as { source?: Record<string, string> }).source ?? {}
-const normalizedSourceMap = Object.fromEntries(
-    Object.entries(sourceMap).map(([key, value]) => [normalizeSpaces(key), value])
-)
+let normalizedSourceMap: Record<string, string> | null = null
+function getNormalizedSourceMap(): Record<string, string> {
+    if (!normalizedSourceMap) {
+        normalizedSourceMap = Object.fromEntries(
+            Object.entries(sourceMap).map(([key, value]) => [normalizeSpaces(key), value])
+        )
+    }
+    return normalizedSourceMap
+}
 const enTextCache = new Map<string, string>()
 const enMissCache = new Set<string>()
 const EN_MISS_CACHE_MAX = 20_000
@@ -128,17 +134,18 @@ export function translateText(text: string): string {
     const exact = sourceMap[trimmed]
     if (exact) return finish(withOriginalSpacing(text, exact))
 
-    const normalized = normalizedSourceMap[normalizeSpaces(trimmed)]
+    const normalized = getNormalizedSourceMap()[normalizeSpaces(trimmed)]
     if (normalized) return finish(withOriginalSpacing(text, normalized))
 
     const pattern = translatePattern(trimmed)
     if (pattern) return finish(withOriginalSpacing(text, pattern))
 
     if (text.includes('\n')) {
+        const normMap = getNormalizedSourceMap()
         const translated = text.split('\n').map((line) => {
             if (!line.trim()) return line
             const lineTrimmed = line.trim()
-            const lineExact = sourceMap[lineTrimmed] ?? normalizedSourceMap[normalizeSpaces(lineTrimmed)]
+            const lineExact = sourceMap[lineTrimmed] ?? normMap[normalizeSpaces(lineTrimmed)]
             if (lineExact) return withOriginalSpacing(line, lineExact)
             const linePattern = translatePattern(lineTrimmed)
             return linePattern ? withOriginalSpacing(line, linePattern) : line
